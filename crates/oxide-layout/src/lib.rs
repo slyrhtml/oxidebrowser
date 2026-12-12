@@ -3,14 +3,15 @@
 //! Coordinates are CSS pixels from the top left of the document. Supported:
 //! block flow with margin collapsing between siblings and with parents, the box
 //! model, auto margins, size limits, line breaking, list markers, floats,
-//! `inline-block`, flexbox, tables, and relative, absolute and fixed
-//! positioning. Grid is not implemented.
+//! `inline-block`, flexbox, grid, tables, and relative, absolute and fixed
+//! positioning.
 
 mod block;
 mod boxes;
 mod control;
 mod flex;
 mod floats;
+mod grid;
 mod inline;
 mod intrinsic;
 mod positioned;

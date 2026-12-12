@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<title>Oxide grid test</title>
+<style>
+  body { font-family: sans-serif; margin: 16px }
+  .page {
+    display: grid; gap: 8px; min-height: 260px;
+    grid-template-columns: 140px 1fr;
+    grid-template-rows: auto 1fr auto;
+    grid-template-areas: "head head" "side main" "foot foot";
+  }
+  header { grid-area: head; background: #2f3e63; color: white; padding: 8px }
+  nav { grid-area: side; background: #dfe6f5; padding: 8px }
+  main { grid-area: main; background: #f4f4f4; padding: 8px }
+  footer { grid-area: foot; background: #ddd; padding: 6px; text-align: center }
+  .cards {
+    display: grid; gap: clamp(6px, 1vw, 14px); margin-top: 16px;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  }
+  .cards div { border: 2px solid #8894b0; border-radius: 6px; padding: 10px }
+  .cards .wide { grid-column: span 2; background: #fff3d6 }
+  .center {
+    display: grid; place-items: center; height: 90px; margin-top: 16px;
+    background: #e8f4e8; width: min(100%, 420px);
+  }
+</style>
+<div class="page">
+  <header>Header across both columns</header>
+  <nav>Sidebar, 140px wide</nav>
+  <main>The main column takes the rest. The page is at least 260px tall, so this
+    row stretches and the footer sits at the bottom.</main>
+  <footer>Footer</footer>
+</div>
+<div class="cards">
+  <div>One</div><div class="wide">Two, spanning two columns</div><div>Three</div>
+  <div>Four</div><div>Five, with rather more text than the others so that its
+  row grows to fit</div><div>Six</div><div>Seven</div>
+</div>
+<div class="center">Centered in a box no wider than 420px</div>

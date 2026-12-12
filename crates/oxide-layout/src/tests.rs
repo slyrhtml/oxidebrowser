@@ -425,3 +425,205 @@ fn stray_table_content_gets_rows_and_cells() {
     assert_eq!(across(&result, &["a", "b"]), [(0.0, 10.0), (10.0, 10.0)]);
     assert_eq!(rect(&result, "empty").height, 0.0);
 }
+
+/// The border boxes of the elements with these ids, as x, y, width and height.
+fn boxes(result: &(Document, Layout), ids: &[&str]) -> Vec<(f32, f32, f32, f32)> {
+    ids.iter()
+        .map(|id| {
+            let r = rect(result, id);
+            (r.x, r.y, r.width, r.height)
+        })
+        .collect()
+}
+
+#[test]
+fn grid_fractions_share_what_fixed_columns_leave() {
+    let result = run(
+        "body { width: 100px } #g { display: grid; grid-template-columns: 20px 1fr 3fr;
+         column-gap: 4px; row-gap: 2px }",
+        "<div id=g><div id=a>a</div><div id=b>b</div><div id=c>c</div><div id=d>d</div></div>",
+    );
+    assert_eq!(
+        boxes(&result, &["a", "b", "c", "d"]),
+        [
+            (0.0, 0.0, 20.0, 10.0),
+            (24.0, 0.0, 18.0, 10.0),
+            (46.0, 0.0, 54.0, 10.0),
+            (0.0, 12.0, 20.0, 10.0),
+        ]
+    );
+    assert_eq!(rect(&result, "g").height, 22.0);
+}
+
+#[test]
+fn grid_auto_fill_fits_as_many_columns_as_there_is_room_for() {
+    let cells = "<div id=a></div><div id=b></div><div id=c></div><div id=d></div>";
+    let grid = |repeat: &str| {
+        run(
+            &format!(
+                "body {{ width: 100px }} #g {{ display: grid; gap: 5px;
+                 grid-template-columns: repeat({repeat}, minmax(30px, 1fr)) }}
+                 #g div {{ height: 10px }}"
+            ),
+            &format!("<div id=g>{cells}</div>"),
+        )
+    };
+    assert_eq!(
+        across(&grid("auto-fill"), &["a", "b", "c", "d"]),
+        [(0.0, 30.0), (35.0, 30.0), (70.0, 30.0), (0.0, 30.0)]
+    );
+    // With one item, `auto-fit` gives it the columns nothing else wants.
+    let one = |repeat: &str| {
+        let result = run(
+            &format!(
+                "body {{ width: 100px }} #g {{ display: grid;
+                 grid-template-columns: repeat({repeat}, minmax(30px, 1fr)) }}"
+            ),
+            "<div id=g><div id=a>x</div></div>",
+        );
+        rect(&result, "a").width.round()
+    };
+    assert_eq!((one("auto-fill"), one("auto-fit")), (33.0, 100.0));
+}
+
+#[test]
+fn grid_areas_place_items_by_name() {
+    let result = run(
+        "body { width: 100px } #g { display: grid; grid-template-columns: 30px 1fr;
+           grid-template-areas: 'head head' 'side main' 'foot foot'; }
+         #h { grid-area: head } #s { grid-area: side } #m { grid-area: main }
+         #f { grid-area: foot } #g div { height: 10px }",
+        "<div id=g><div id=f></div><div id=m></div><div id=s></div><div id=h></div></div>",
+    );
+    assert_eq!(
+        boxes(&result, &["h", "s", "m", "f"]),
+        [
+            (0.0, 0.0, 100.0, 10.0),
+            (0.0, 10.0, 30.0, 10.0),
+            (30.0, 10.0, 70.0, 10.0),
+            (0.0, 20.0, 100.0, 10.0),
+        ]
+    );
+}
+
+#[test]
+fn grid_template_shorthand_gives_areas_their_row_sizes() {
+    let result = run(
+        "body { width: 100px } #g { display: grid;
+           grid-template: [top] 'a b' 20px 'c c' 30px / 40px 1fr }
+         #a { grid-area: a } #c { grid-area: c }",
+        "<div id=g><div id=a></div><div id=c></div></div>",
+    );
+    assert_eq!(
+        boxes(&result, &["a", "c"]),
+        [(0.0, 0.0, 40.0, 20.0), (0.0, 20.0, 100.0, 30.0)]
+    );
+}
+
+#[test]
+fn grid_lines_spans_and_automatic_placement_work_together() {
+    let result = run(
+        "body { width: 80px } #g { display: grid; grid-template-columns: repeat(4, 20px);
+           grid-auto-rows: 10px }
+         #full { grid-column: 1 / -1; grid-row: 2 } #wide { grid-column: span 3 }
+         #last { grid-column-start: -2 }",
+        "<div id=g><div id=full></div><div id=wide></div><div id=one></div>\
+         <div id=next></div><div id=last></div></div>",
+    );
+    assert_eq!(
+        boxes(&result, &["full", "wide", "one", "next", "last"]),
+        [
+            (0.0, 10.0, 80.0, 10.0),
+            (0.0, 0.0, 60.0, 10.0),
+            (60.0, 0.0, 20.0, 10.0),
+            (0.0, 20.0, 20.0, 10.0),
+            (60.0, 20.0, 20.0, 10.0),
+        ]
+    );
+}
+
+#[test]
+fn grid_columns_can_follow_their_content() {
+    let result = run(
+        "body { width: 200px } #g { display: grid; grid-template-columns: max-content auto 1fr }",
+        "<div id=g><div id=a>abcd</div><div id=b>ab cd</div><div id=c></div></div>",
+    );
+    assert_eq!(
+        across(&result, &["a", "b", "c"]),
+        [(0.0, 20.0), (20.0, 25.0), (45.0, 155.0)]
+    );
+    // Without a fraction, the automatic columns take up the slack.
+    let result = run(
+        "body { width: 100px } #g { display: grid; grid-template-columns: 20px auto }",
+        "<div id=g><div></div><div id=b>x</div></div>",
+    );
+    assert_eq!(across(&result, &["b"]), [(20.0, 80.0)]);
+}
+
+#[test]
+fn grid_fraction_rows_fill_a_minimum_height() {
+    let result = run(
+        "#g { display: grid; grid-template-rows: auto 1fr auto; min-height: 100px }",
+        "<div id=g><div id=a>a</div><div id=b></div><div id=c>c</div></div>",
+    );
+    assert_eq!(
+        ["a", "b", "c"].map(|id| {
+            let r = rect(&result, id);
+            (r.y, r.height)
+        }),
+        [(0.0, 10.0), (10.0, 80.0), (90.0, 10.0)]
+    );
+}
+
+#[test]
+fn grid_items_can_be_centered_and_flow_by_column() {
+    let result = run(
+        "body { width: 100px } #g { display: grid; height: 50px; place-items: center }",
+        "<div id=g><div id=a>ab</div></div>",
+    );
+    assert_eq!(boxes(&result, &["a"]), [(45.0, 20.0, 10.0, 10.0)]);
+
+    let result = run(
+        "body { width: 100px } #g { display: inline-grid; grid-auto-flow: column;
+           grid-template-rows: 10px 10px }",
+        "<div id=g><div id=a>a</div><div id=b>b</div><div id=c>ccc</div></div>",
+    );
+    assert_eq!(
+        boxes(&result, &["a", "b", "c"]),
+        [
+            (0.0, 0.0, 5.0, 10.0),
+            (0.0, 10.0, 5.0, 10.0),
+            (5.0, 0.0, 15.0, 10.0),
+        ]
+    );
+    // An inline grid is only as wide as its columns.
+    assert_eq!(rect(&result, "g").width, 20.0);
+}
+
+#[test]
+fn grid_rows_keep_being_added_for_a_long_list() {
+    let items = "<div></div>".repeat(3000) + "<div id=last></div>";
+    let result = run(
+        "#g { display: grid; grid-template-columns: 1fr 1fr 1fr } #g div { height: 10px }",
+        &format!("<div id=g>{items}</div>"),
+    );
+    // The 3001st item opens the 1001st row.
+    assert_eq!(rect(&result, "last").y, 10_000.0);
+}
+
+#[test]
+fn grid_placement_stays_quick_when_a_page_fights_it() {
+    let items = "<p></p>".repeat(5000);
+    for css in [
+        "grid-template-columns: repeat(1000, 1px)",
+        "grid-template-columns: repeat(1000, 1px); grid-auto-flow: dense",
+        "grid-auto-flow: column dense",
+    ] {
+        for placement in ["grid-row: 1", "grid-column: span 999", "grid-column: 7"] {
+            run(
+                &format!("#g {{ display: grid; {css} }} p {{ margin: 0; {placement} }}"),
+                &format!("<div id=g>{items}</div>"),
+            );
+        }
+    }
+}

@@ -8,7 +8,7 @@ Status words: **implemented**, **partial**, **planned**, **unsupported**.
 | Character encodings | implemented via `encoding_rs`: BOM, HTTP charset, `<meta>` prescan |
 | HTML parsing | partial, see below |
 | CSS parsing and cascade | partial, see below |
-| Layout | partial: block flow, inline text, lists, floats, flexbox, tables, images, form controls, positioning, overflow; see below |
+| Layout | partial: block flow, inline text, lists, floats, flexbox, grid, tables, images, form controls, positioning, overflow; see below |
 | Networking | partial: HTTP/1.1, HTTPS, `file:`, `data:`; no cookies or cache |
 | Forms | partial, see below |
 | JavaScript | unsupported |
@@ -52,7 +52,7 @@ Computing a property does not mean it is drawn yet; that depends on layout.
   `calc()`, `min()`, `max()` and `clamp()` on lengths. A mix of percentages and
   pixels is kept for layout; combinations that do not reduce to one value with a
   floor and a ceiling are ignored, and table columns ignore mixed widths.
-- **Unsupported:** grid (laid out as blocks), `vertical-align` outside table
+- **Unsupported:** `vertical-align` outside table
   cells, transforms, transitions, animations, background
   images, `@import`, `@supports`, `@font-face`, `@keyframes`, CSS nesting.
 
@@ -70,6 +70,14 @@ fit and sit on the text baseline.
 Flexbox: rows and columns, reversing and wrapping, growing and shrinking,
 justification, alignment, auto margins and gaps. Baseline alignment behaves as
 `start`, and the automatic minimum height of an item in a column is approximate.
+
+Grid: templates with lengths, percentages, `fr`, `auto`, `min-content`,
+`max-content`, `minmax()`, `fit-content()` and `repeat()`, including
+`auto-fill` and `auto-fit`; named areas; placement by line number, span or area
+name; automatic placement by row or column, with `dense`; implicit tracks; gaps
+and alignment. Named lines are ignored and subgrid is unsupported. Sizing is
+simplified: an item spanning tracks shares what it needs equally between them.
+`dense` is ignored past 2000 items.
 
 Tables: automatic column widths, `colspan`, `rowspan`, captions, header and
 footer groups, and the old presentational attributes. Border collapsing is

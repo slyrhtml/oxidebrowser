@@ -154,7 +154,8 @@ impl Builder<'_> {
         let kind = control_kind(self.doc, node);
         // A `<button>` is made of its children. Other controls are not.
         let made = kind.filter(|_| self.doc.tag(node) != Some("button"));
-        let flex = style.display.is_flex() && made.is_none();
+        // Grid items, like flex items, are blocks of their own.
+        let flex = (style.display.is_flex() || style.display.is_grid()) && made.is_none();
         if let Some(kind) = made {
             pending.items = control::content(self.doc, self.forms, node, kind, &span);
         } else if flex {
@@ -365,7 +366,10 @@ impl Builder<'_> {
                     && style.float == Float::None
                     && match style.display {
                         Display::Inline => self.contains_block(child),
-                        Display::InlineBlock | Display::InlineFlex | Display::InlineTable => false,
+                        Display::InlineBlock
+                        | Display::InlineFlex
+                        | Display::InlineGrid
+                        | Display::InlineTable => false,
                         _ => true,
                     }
             })

@@ -3,8 +3,11 @@
 
 use oxide_css::Token;
 
+use std::sync::Arc;
+
 use crate::{
     computed::*,
+    grid::{self, GridStyle},
     values::{Color, Length, Units, color, components, keyword, length},
 };
 
@@ -170,9 +173,32 @@ pub(crate) fn expand(name: &str, value: &[Token]) -> Vec<(String, Vec<Token>)> {
         },
         "place-items" => parts
             .first()
-            .map(|align| one("align-items", align))
-            .into_iter()
-            .collect(),
+            .map(|&align| {
+                let justify = parts.get(1).copied().unwrap_or(align);
+                vec![one("align-items", align), one("justify-items", justify)]
+            })
+            .unwrap_or_default(),
+        "place-self" => parts
+            .first()
+            .map(|&align| {
+                let justify = parts.get(1).copied().unwrap_or(align);
+                vec![one("align-self", align), one("justify-self", justify)]
+            })
+            .unwrap_or_default(),
+        "grid-row-gap" => vec![one("row-gap", value)],
+        "grid-column-gap" => vec![one("column-gap", value)],
+        "grid-column" | "grid-row" | "grid-area" if !global => grid::lines_shorthand(name, value),
+        "grid-column" | "grid-row" => ["start", "end"]
+            .map(|end| (format!("{name}-{end}"), value.to_vec()))
+            .into(),
+        "grid-area" => ["row-start", "column-start", "row-end", "column-end"]
+            .map(|end| (format!("grid-{end}"), value.to_vec()))
+            .into(),
+        // Only the form of `grid` that sets the templates.
+        "grid-template" | "grid" if !global => grid::template_shorthand(value),
+        "grid-template" | "grid" => ["rows", "columns", "areas"]
+            .map(|part| (format!("grid-template-{part}"), value.to_vec()))
+            .into(),
         "text-decoration" => vec![one("text-decoration-line", value)],
         "mask" | "-webkit-mask" | "-webkit-mask-image" => vec![one("mask-image", value)],
         "list-style" => vec![one("list-style-type", value)],
@@ -413,6 +439,12 @@ fn copy(name: &str, from: &ComputedStyle, to: &mut ComputedStyle) {
         "order" => to.flex.order = from.flex.order,
         "row-gap" => to.flex.row_gap = from.flex.row_gap,
         "column-gap" => to.flex.column_gap = from.flex.column_gap,
+        _ if is_grid(name) => {
+            if to.grid.is_some() || from.grid.is_some() {
+                let target = Arc::make_mut(to.grid.get_or_insert_with(initial_grid));
+                grid::copy(name, from.grid(), target);
+            }
+        }
         "clear" => to.clear = from.clear,
         "top" => to.offsets.top = from.offsets.top,
         "right" => to.offsets.right = from.offsets.right,
@@ -430,6 +462,14 @@ fn copy(name: &str, from: &ComputedStyle, to: &mut ComputedStyle) {
         _ if name.ends_with("-color") => sides!(border, color),
         _ => {}
     }
+}
+
+fn is_grid(name: &str) -> bool {
+    name.starts_with("grid-") || matches!(name, "justify-items" | "justify-self")
+}
+
+fn initial_grid() -> Arc<GridStyle> {
+    Arc::new(ComputedStyle::initial().grid().clone())
 }
 
 fn is_inherited(name: &str) -> bool {
@@ -501,12 +541,22 @@ fn set(style: &mut ComputedStyle, name: &str, value: &[Token], context: Context<
         _ => non_negative().map(Some),
     };
 
+    if is_grid(name) {
+        // Worked on apart, so that a bad value changes nothing.
+        let mut changed = style.grid().clone();
+        grid::set(&mut changed, name, value, units, alignment)?;
+        style.grid = Some(Arc::new(changed));
+        return Some(());
+    }
+
     match name {
         "display" => {
             style.display = match word? {
                 "none" => Display::None,
                 "inline" | "contents" => Display::Inline,
-                "inline-block" | "inline-grid" => Display::InlineBlock,
+                "inline-block" => Display::InlineBlock,
+                "grid" => Display::Grid,
+                "inline-grid" => Display::InlineGrid,
                 "flex" | "-webkit-flex" => Display::Flex,
                 "inline-flex" => Display::InlineFlex,
                 "list-item" => Display::ListItem,
@@ -519,8 +569,7 @@ fn set(style: &mut ComputedStyle, name: &str, value: &[Token], context: Context<
                 "table-row" => Display::TableRow,
                 "table-cell" => Display::TableCell,
                 "table-column" | "table-column-group" => Display::None,
-                // Grid is laid out as blocks for now.
-                "block" | "grid" | "flow-root" => Display::Block,
+                "block" | "flow-root" => Display::Block,
                 _ => return None,
             }
         }

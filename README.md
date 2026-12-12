@@ -21,7 +21,7 @@ cargo test --workspace
 - Loading over HTTP, HTTPS, `file:` and `data:`, on background threads
 - Oxide's own HTML parser, CSS cascade, block and inline layout and GPU painting
 - PNG, JPEG, GIF and WebP images
-- Flexbox, tables, floats, `inline-block`, relative, absolute and fixed positioning, `z-index`
+- Flexbox, grid, tables, floats, `inline-block`, relative, absolute and fixed positioning, `z-index`
   and scrolling boxes
 - Forms: text fields, checkboxes, radio buttons, selects and buttons, sent by
   GET or POST
@@ -29,7 +29,7 @@ cargo test --workspace
 
 ## What does not
 
-No JavaScript, SVG, grid, cookies (so signing
+No JavaScript, SVG, cookies (so signing
 in does not work), persistence, find in page, or process isolation. Pages that
 depend on these look wrong or do not work. There is no search engine: type a full address. Some sites refuse
 unfamiliar browsers. See [COMPATIBILITY.md](COMPATIBILITY.md).

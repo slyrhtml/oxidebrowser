@@ -31,6 +31,9 @@ impl<'t> Context<'_, 't> {
             BoxContent::Blocks(children) if node.style.display.is_table() => {
                 self.table_widths(&node.style, children)
             }
+            BoxContent::Blocks(children) if node.style.display.is_grid() => {
+                self.grid_widths(&node.style, children)
+            }
             BoxContent::Blocks(children) if node.style.display.is_flex() => {
                 self.flex_widths(&node.style, children)
             }

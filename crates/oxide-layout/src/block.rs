@@ -309,7 +309,7 @@ impl<'a, 't> Context<'a, 't> {
                 let (fragments, height) = self.table(style, children, area);
                 (Content::Boxes(fragments), height)
             }
-            BoxContent::Blocks(children) if style.display.is_flex() => {
+            BoxContent::Blocks(children) if style.display.is_flex() || style.display.is_grid() => {
                 let area = Rect {
                     x: content_x,
                     y: content_y,
@@ -321,7 +321,11 @@ impl<'a, 't> Context<'a, 't> {
                     definite(style.max_height).unwrap_or(f32::INFINITY),
                 );
                 let area = flex::container(area, inner.height, limits);
-                let (fragments, height) = self.flex(style, children, area);
+                let (fragments, height) = if style.display.is_grid() {
+                    self.grid(style, children, area)
+                } else {
+                    self.flex(style, children, area)
+                };
                 (Content::Boxes(fragments), height)
             }
             BoxContent::Blocks(children) => {

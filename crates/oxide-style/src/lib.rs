@@ -3,6 +3,7 @@
 mod calc;
 mod colors;
 mod computed;
+mod grid;
 mod matching;
 mod properties;
 mod values;
@@ -19,6 +20,9 @@ pub use computed::{
     Align, Border, Clear, ComputedStyle, CustomProperties, Decoration, Display, Distribution,
     Edges, FlexDirection, FlexStyle, FlexWrap, Float, FontFamily, LineHeight, ListStyle, Overflow,
     Position, TextAlign, TextTransform, VerticalAlign, WhiteSpace,
+};
+pub use grid::{
+    Area, AutoRepeat, Breadth, GridLine, GridStyle, MAX_TRACKS, RepeatKind, Template, Track,
 };
 pub use matching::matches;
 pub use values::{Color, Length, Linear};

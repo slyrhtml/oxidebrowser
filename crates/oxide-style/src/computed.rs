@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
-use crate::values::{Color, Length};
+use crate::{
+    grid::GridStyle,
+    values::{Color, Length},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Display {
@@ -14,6 +17,8 @@ pub enum Display {
     Flex,
     /// A flex container placed in a line.
     InlineFlex,
+    Grid,
+    InlineGrid,
     ListItem,
     Table,
     InlineTable,
@@ -30,7 +35,7 @@ impl Display {
     pub fn is_atomic(self) -> bool {
         matches!(
             self,
-            Self::InlineBlock | Self::InlineFlex | Self::InlineTable
+            Self::InlineBlock | Self::InlineFlex | Self::InlineGrid | Self::InlineTable
         )
     }
 
@@ -53,6 +58,10 @@ impl Display {
 
     pub fn is_flex(self) -> bool {
         matches!(self, Self::Flex | Self::InlineFlex)
+    }
+
+    pub fn is_grid(self) -> bool {
+        matches!(self, Self::Grid | Self::InlineGrid)
     }
 }
 
@@ -335,6 +344,8 @@ pub struct ComputedStyle {
     pub float: Float,
     pub clear: Clear,
     pub flex: FlexStyle,
+    /// `None` until a grid property is set; see [`Self::grid`].
+    pub grid: Option<Arc<GridStyle>>,
     /// Set by `mask-image`. Masks are not drawn, and painting the background
     /// uncut would show a solid block where an icon should be.
     pub masked: bool,
@@ -380,6 +391,7 @@ impl ComputedStyle {
             float: Float::None,
             clear: Clear::None,
             flex: FlexStyle::default(),
+            grid: None,
             masked: false,
             vertical_align: VerticalAlign::Baseline,
             border_collapse: false,
@@ -415,6 +427,7 @@ impl ComputedStyle {
         self.display = match self.display {
             Display::Inline | Display::InlineBlock => Display::Block,
             Display::InlineFlex => Display::Flex,
+            Display::InlineGrid => Display::Grid,
             Display::InlineTable => Display::Table,
             Display::TableCaption
             | Display::TableHeaderGroup
@@ -424,6 +437,10 @@ impl ComputedStyle {
             | Display::TableCell => Display::Block,
             other => other,
         };
+    }
+
+    pub fn grid(&self) -> &GridStyle {
+        self.grid.as_deref().unwrap_or(&crate::grid::INITIAL)
     }
 
     pub fn line_height_px(&self) -> f32 {
@@ -447,6 +464,7 @@ impl ComputedStyle {
             || self.float != Float::None
             || self.display.is_atomic()
             || self.display.is_flex()
+            || self.display.is_grid()
             || matches!(
                 self.display,
                 Display::Table | Display::TableCell | Display::TableCaption

@@ -156,7 +156,7 @@ fn flexible_lengths(items: &mut [Item<'_>], main: f32, gaps: f32, axes: Axes) {
 }
 
 /// Where the first of `count` things goes and the space between them.
-fn distribute(how: Distribution, free: f32, count: usize) -> (f32, f32) {
+pub(crate) fn distribute(how: Distribution, free: f32, count: usize) -> (f32, f32) {
     let n = count as f32;
     match how {
         Distribution::Normal | Distribution::Start => (0.0, 0.0),
