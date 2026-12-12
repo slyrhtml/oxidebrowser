@@ -112,7 +112,7 @@ fn colors() {
 #[test]
 fn invalid_values_leave_earlier_ones_in_place() {
     let style = style_of(
-        "p { color: red; color: nonsense; width: 10px; width: -5px; width: calc(1px) }",
+        "p { color: red; color: nonsense; width: 10px; width: -5px; width: fit(1px) }",
         "<p id=t>x</p>",
     );
     assert_eq!(style.color, RED);
@@ -210,4 +210,62 @@ fn tables_reset_text_styles_only_without_a_doctype() {
     };
     assert_eq!(align(body), TextAlign::Left);
     assert_eq!(align(&format!("<!DOCTYPE html>{body}")), TextAlign::Center);
+}
+
+#[test]
+fn calc_comes_down_to_pixels_where_it_can() {
+    let media = MediaContext {
+        width: 1000.0,
+        height: 500.0,
+        ..MediaContext::default()
+    };
+    let width = |value: &str| {
+        let css = format!("html {{ font-size: 10px }} p {{ width: 7px; width: {value} }}");
+        style_with(&css, "<p id=t>x</p>", &media).width
+    };
+    let px = |value| Some(Length::Px(value));
+    assert_eq!(width("calc(10px + 2em * 3 - 4px / 2)"), px(68.0));
+    assert_eq!(width("calc((1rem + 5px) * 2)"), px(30.0));
+    assert_eq!(width("min(50vw, 400px)"), px(400.0));
+    assert_eq!(width("max(1em, 3vh, 12px)"), px(15.0));
+    assert_eq!(width("clamp(100px, 50vw, 300px)"), px(300.0));
+    assert_eq!(width("calc(min(10px, 20px) + 1px)"), px(11.0));
+    assert_eq!(width("calc(25% + 25%)"), Some(Length::Percent(50.0)));
+
+    // Percentages are left for layout, which supplies the base.
+    let at = |value: &str, base| width(value).expect("a width").resolve(base);
+    assert_eq!(at("calc(100% - 40px)", 500.0), 460.0);
+    assert_eq!(at("calc(-1 * (20px - 50%))", 500.0), 230.0);
+    assert_eq!(at("min(100%, 600px)", 500.0), 500.0);
+    assert_eq!(at("min(100%, 600px)", 900.0), 600.0);
+    assert_eq!(at("max(50%, 300px)", 500.0), 300.0);
+    assert_eq!(at("max(50%, 300px)", 900.0), 450.0);
+    assert_eq!(at("clamp(200px, 50%, 400px)", 100.0), 200.0);
+    assert_eq!(at("clamp(200px, 50%, 400px)", 600.0), 300.0);
+    assert_eq!(at("clamp(200px, 50%, 400px)", 2000.0), 400.0);
+    assert_eq!(at("calc(min(100%, 600px) - 20px)", 500.0), 480.0);
+}
+
+#[test]
+fn calc_that_cannot_be_understood_is_ignored() {
+    let deep = format!("calc({}1px{})", "(".repeat(100), ")".repeat(100));
+    for value in [
+        "calc()",
+        "calc(1px +)",
+        "calc(1px -2px)",
+        "calc(1px * 2px)",
+        "calc(1px / 0)",
+        "calc(1px + 2)",
+        "calc(2)",
+        "calc(1px) 2px",
+        "min(1px, 2)",
+        "clamp(1px, 2px)",
+        "calc(min(50%, 10px) + max(20%, 5px))",
+        "nonsense(1px)",
+        &deep,
+    ] {
+        let css = format!("p {{ width: 7px; width: {value} }}");
+        let style = style_of(&css, "<p id=t>x</p>");
+        assert_eq!(style.width, Some(Length::Px(7.0)), "{value}");
+    }
 }

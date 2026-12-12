@@ -26,10 +26,7 @@ pub(crate) fn replaced_size(
     let across = |length: Option<Length>| length.map(|l| inner(l.resolve(containing.width), sides));
     // A percentage of an unknown height counts as not given.
     let down = |length: Option<Length>| {
-        let px = match length? {
-            Length::Px(px) => px,
-            Length::Percent(percent) => containing.height? * percent / 100.0,
-        };
+        let px = length?.resolve_in(containing.height)?;
         Some(inner(px, extra))
     };
 
@@ -77,7 +74,7 @@ pub(crate) fn widths(style: &ComputedStyle, natural: Option<(f32, f32)>) -> (f32
         width: 1.0e7,
         height: None,
     };
-    let percent = |length: Option<Length>| matches!(length, Some(Length::Percent(_)));
+    let percent = |length: Option<Length>| length.is_some_and(Length::has_percent);
     let width = if percent(style.width) {
         natural.map_or(0.0, |n| n.0)
     } else {

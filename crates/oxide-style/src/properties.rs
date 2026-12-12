@@ -493,7 +493,7 @@ fn set(style: &mut ComputedStyle, name: &str, value: &[Token], context: Context<
     let single = || (parts.len() == 1).then(|| parts[0]);
     let non_negative = || {
         length(single()?, units)
-            .filter(|l| matches!(l, Length::Px(v) | Length::Percent(v) if *v >= 0.0))
+            .filter(|l| !matches!(l, Length::Px(v) | Length::Percent(v) if *v < 0.0))
     };
     // `auto` and `none` both mean "no constraint".
     let size = || match word {
@@ -826,7 +826,7 @@ fn set(style: &mut ComputedStyle, name: &str, value: &[Token], context: Context<
                             Some("thick") => 5.0,
                             _ => match non_negative()? {
                                 Length::Px(px) => px,
-                                Length::Percent(_) => return None,
+                                _ => return None,
                             },
                         }
                     }

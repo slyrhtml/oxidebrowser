@@ -317,7 +317,8 @@ impl<'t> Context<'_, 't> {
                     fixed = true;
                 }
                 Some(Length::Percent(p)) => percent = Some(p.min(100.0)),
-                None => {}
+                // A mix of the two has no say in how columns are sized.
+                Some(Length::Calc { .. }) | None => {}
             }
             if let Some(Length::Px(px)) = style.min_width {
                 min = min.max(px + sides);

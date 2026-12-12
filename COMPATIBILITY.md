@@ -48,9 +48,12 @@ Computing a property does not mean it is drawn yet; that depends on layout.
   offsets and `inset`, `z-index`, overflow, float, clear and
   `display: inline-block`, and the flexbox properties including `gap` and
   `order`, `border-collapse`, `border-spacing` and, on cells, `vertical-align`.
-- **Units:** px, em, rem, ex, ch, %, viewport units, absolute units.
+- **Units:** px, em, rem, ex, ch, %, viewport units, absolute units, and
+  `calc()`, `min()`, `max()` and `clamp()` on lengths. A mix of percentages and
+  pixels is kept for layout; combinations that do not reduce to one value with a
+  floor and a ceiling are ignored, and table columns ignore mixed widths.
 - **Unsupported:** grid (laid out as blocks), `vertical-align` outside table
-  cells, transforms, transitions, animations, `calc()`, background
+  cells, transforms, transitions, animations, background
   images, `@import`, `@supports`, `@font-face`, `@keyframes`, CSS nesting.
 
 ## Layout and painting

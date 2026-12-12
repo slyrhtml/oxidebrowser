@@ -86,10 +86,7 @@ fn definite(
     base: Option<f32>,
     sides: f32,
 ) -> Option<f32> {
-    let px = match length? {
-        Length::Px(px) => px,
-        Length::Percent(percent) => base? * percent / 100.0,
-    };
+    let px = length?.resolve_in(base)?;
     Some(if style.border_box {
         (px - sides).max(0.0)
     } else {

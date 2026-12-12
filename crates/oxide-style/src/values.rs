@@ -27,20 +27,64 @@ impl Color {
     }
 }
 
-/// A resolved length: pixels, or a percentage left for layout.
+/// Pixels plus a percentage of something.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Linear {
+    pub px: f32,
+    pub percent: f32,
+}
+
+impl Linear {
+    fn resolve(self, base: f32) -> f32 {
+        self.px + base * self.percent / 100.0
+    }
+}
+
+/// A computed length. Percentages are left for layout.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Length {
     Px(f32),
     Percent(f32),
+    /// What is left of `calc()`, `min()`, `max()` or `clamp()` when it mixes
+    /// pixels and percentages: a value kept within a floor and a ceiling.
+    Calc {
+        value: Linear,
+        least: Option<Linear>,
+        most: Option<Linear>,
+    },
 }
 
 impl Length {
     pub const ZERO: Length = Length::Px(0.0);
 
+    /// In pixels, with percentages taken of `base`.
     pub fn resolve(self, base: f32) -> f32 {
         match self {
             Length::Px(px) => px,
             Length::Percent(p) => base * p / 100.0,
+            Length::Calc { value, least, most } => {
+                let mut px = value.resolve(base);
+                if let Some(most) = most {
+                    px = px.min(most.resolve(base));
+                }
+                if let Some(least) = least {
+                    px = px.max(least.resolve(base));
+                }
+                px
+            }
+        }
+    }
+
+    /// Whether it cannot be known without the percentage base.
+    pub fn has_percent(self) -> bool {
+        !matches!(self, Length::Px(_))
+    }
+
+    /// In pixels, if there is a base wherever one is needed.
+    pub fn resolve_in(self, base: Option<f32>) -> Option<f32> {
+        match self {
+            Length::Px(px) => Some(px),
+            _ => base.map(|base| self.resolve(base)),
         }
     }
 }
@@ -85,33 +129,38 @@ pub(crate) fn keyword(part: &[Token]) -> Option<String> {
     }
 }
 
+/// A number with a unit, in pixels.
+pub(crate) fn dimension(n: f32, unit: &str, units: Units) -> Option<f32> {
+    let (vw, vh) = units.viewport;
+    Some(
+        n * match unit {
+            "px" => 1.0,
+            "em" => units.em,
+            "rem" => units.rem,
+            "ex" | "ch" => units.em * 0.5,
+            "vw" => vw / 100.0,
+            "vh" => vh / 100.0,
+            "vmin" => vw.min(vh) / 100.0,
+            "vmax" => vw.max(vh) / 100.0,
+            "pt" => 96.0 / 72.0,
+            "pc" => 16.0,
+            "in" => 96.0,
+            "cm" => 96.0 / 2.54,
+            "mm" => 96.0 / 25.4,
+            "q" => 96.0 / 101.6,
+            _ => return None,
+        },
+    )
+}
+
 pub(crate) fn length(part: &[Token], units: Units) -> Option<Length> {
-    let px = match part {
-        [Token::Percentage(p)] => return Some(Length::Percent(*p)),
-        [Token::Number(n)] if *n == 0.0 => 0.0,
-        [Token::Dimension(n, unit)] => {
-            let (vw, vh) = units.viewport;
-            n * match unit.as_str() {
-                "px" => 1.0,
-                "em" => units.em,
-                "rem" => units.rem,
-                "ex" | "ch" => units.em * 0.5,
-                "vw" => vw / 100.0,
-                "vh" => vh / 100.0,
-                "vmin" => vw.min(vh) / 100.0,
-                "vmax" => vw.max(vh) / 100.0,
-                "pt" => 96.0 / 72.0,
-                "pc" => 16.0,
-                "in" => 96.0,
-                "cm" => 96.0 / 2.54,
-                "mm" => 96.0 / 25.4,
-                "q" => 96.0 / 101.6,
-                _ => return None,
-            }
-        }
-        _ => return None,
-    };
-    Some(Length::Px(px))
+    match part {
+        [Token::Percentage(p)] => Some(Length::Percent(*p)),
+        [Token::Number(n)] if *n == 0.0 => Some(Length::ZERO),
+        [Token::Dimension(n, unit)] => dimension(*n, unit, units).map(Length::Px),
+        [Token::Function(_), ..] => crate::calc::evaluate(part, units),
+        _ => None,
+    }
 }
 
 fn hex(text: &str) -> Option<Color> {

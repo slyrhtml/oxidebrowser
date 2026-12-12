@@ -67,7 +67,7 @@ impl<'t> Context<'_, 't> {
         );
         let gap = match flex.column_gap {
             Length::Px(px) => px,
-            Length::Percent(_) => 0.0,
+            _ => 0.0,
         };
         let (mut narrowest, mut widest): (f32, f32) = (0.0, 0.0);
         let mut count = 0;

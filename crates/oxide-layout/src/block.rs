@@ -47,11 +47,13 @@ fn vertical_margin(length: Option<Length>, containing_width: f32) -> Margin {
 }
 
 pub(crate) fn padding(style: &ComputedStyle, containing_width: f32) -> Edges<f32> {
+    // `calc()` can come out negative, which padding cannot be.
+    let side = |length: Length| length.resolve(containing_width).max(0.0);
     Edges {
-        top: style.padding.top.resolve(containing_width),
-        right: style.padding.right.resolve(containing_width),
-        bottom: style.padding.bottom.resolve(containing_width),
-        left: style.padding.left.resolve(containing_width),
+        top: side(style.padding.top),
+        right: side(style.padding.right),
+        bottom: side(style.padding.bottom),
+        left: side(style.padding.left),
     }
 }
 
@@ -246,10 +248,7 @@ impl<'a, 't> Context<'a, 't> {
 
         // A percentage height needs a containing block of known height.
         let definite = |length: Option<Length>| {
-            let px = match length? {
-                Length::Px(px) => px,
-                Length::Percent(percent) => containing.height? * percent / 100.0,
-            };
+            let px = length?.resolve_in(containing.height)?;
             Some(if style.border_box {
                 (px - extra).max(0.0)
             } else {

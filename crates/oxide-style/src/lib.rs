@@ -1,5 +1,6 @@
 //! Selector matching, the cascade and computed values.
 
+mod calc;
 mod colors;
 mod computed;
 mod matching;
@@ -20,7 +21,7 @@ pub use computed::{
     Position, TextAlign, TextTransform, VerticalAlign, WhiteSpace,
 };
 pub use matching::matches;
-pub use values::{Color, Length};
+pub use values::{Color, Length, Linear};
 
 use properties::{Context, apply, expand};
 

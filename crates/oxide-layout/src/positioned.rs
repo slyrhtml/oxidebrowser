@@ -180,10 +180,7 @@ impl<'t> Context<'_, 't> {
         }
         let offsets = style.offsets;
         // A percentage of an unknown height counts as `auto`.
-        let vertical = |length: Option<Length>| match length? {
-            Length::Px(px) => Some(px),
-            Length::Percent(percent) => Some(containing.height? * percent / 100.0),
-        };
+        let vertical = |length: Option<Length>| length?.resolve_in(containing.height);
         let dx = resolve(offsets.left, containing.width)
             .or_else(|| resolve(offsets.right, containing.width).map(|v| -v))
             .unwrap_or(0.0);
