@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use crate::{
+    background::Background,
     grid::GridStyle,
     values::{Color, Length},
 };
@@ -322,6 +323,8 @@ pub struct ComputedStyle {
     // Not inherited.
     pub display: Display,
     pub background: Color,
+    /// `None` until one of the background image properties is set.
+    pub background_images: Option<Arc<Background>>,
     /// `None` is `auto`.
     pub margin: Edges<Option<Length>>,
     pub padding: Edges<Length>,
@@ -372,6 +375,7 @@ impl ComputedStyle {
             decoration: Decoration::default(),
             display: Display::Inline,
             background: Color::TRANSPARENT,
+            background_images: None,
             margin: Edges::all(Some(Length::ZERO)),
             padding: Edges::all(Length::ZERO),
             border: Edges::default(),

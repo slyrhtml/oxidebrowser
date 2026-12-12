@@ -7,7 +7,7 @@ use std::{
     thread,
 };
 
-use oxide_engine::{Engine, Images, Page, Request};
+use oxide_engine::{Bitmap, Engine, Images, Page, Request, Url};
 
 use crate::tabs::TabId;
 
@@ -21,7 +21,16 @@ pub type Waker = Arc<dyn Fn() + Send + Sync>;
 struct Job {
     tab: TabId,
     generation: u64,
-    request: Request,
+    work: Work,
+}
+
+enum Work {
+    Load(Request),
+    /// Background images that a page already shown turned out to want.
+    Backgrounds {
+        page: Url,
+        urls: Vec<Url>,
+    },
 }
 
 pub struct Loaded {
@@ -38,6 +47,7 @@ pub enum Outcome {
         more: bool,
     },
     Images(Images),
+    Backgrounds(Vec<(Url, Arc<Bitmap>)>),
 }
 
 /// The newest generation asked for by each tab.
@@ -91,9 +101,19 @@ impl Loader {
                         wake();
                         sent.is_ok()
                     };
+                    let request = match &job.work {
+                        Work::Load(request) => request,
+                        Work::Backgrounds { page, urls } => {
+                            let loaded = engine.load_backgrounds(page, urls, &stale);
+                            if !stale() && !send(Outcome::Backgrounds(loaded)) {
+                                break;
+                            }
+                            continue;
+                        }
+                    };
                     // A panic in page handling must not kill the worker.
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        engine.load(&job.request)
+                        engine.load(request)
                     }));
                     let page = match result {
                         Ok(Ok(page)) => Ok(Box::new(page)),
@@ -141,9 +161,21 @@ impl Loader {
             .try_send(Job {
                 tab,
                 generation,
-                request,
+                work: Work::Load(request),
             })
             .map_err(|_| "too many pages are loading".to_owned())
+    }
+
+    /// Queues the background images of the load given by `generation`. False
+    /// if there is no room, in which case nothing will come back.
+    pub fn load_backgrounds(&self, tab: TabId, generation: u64, page: Url, urls: Vec<Url>) -> bool {
+        self.jobs
+            .try_send(Job {
+                tab,
+                generation,
+                work: Work::Backgrounds { page, urls },
+            })
+            .is_ok()
     }
 
     pub fn cancel(&self, tab: TabId) {

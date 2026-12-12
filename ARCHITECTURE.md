@@ -31,7 +31,9 @@ testable without a GPU.
 - One layout thread runs style, layout and painting into a display list. It
   works on a snapshot of the page, so the window thread can keep changing the
   page. Only the newest request of each tab is done.
-- Four loader threads fetch, parse and decode images.
+- Four loader threads fetch, parse and decode images. Which background images a
+  page shows is known only after layout, so the layout reports them and they are
+  fetched then.
 
 The window draws the last layout that arrived, which may be a step behind. Both
 the layout and window threads hold the system's fonts, one to measure and one

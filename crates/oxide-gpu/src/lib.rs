@@ -17,7 +17,7 @@ use oxide_paint::{
 };
 use oxide_style::Color;
 
-use images::ImagePainter;
+use images::{ImagePainter, Instance};
 use quads::{Quad, Quads};
 use text::TextPainter;
 
@@ -82,8 +82,7 @@ struct Batcher<'a> {
     /// The text of each finished or current batch.
     runs: Vec<Vec<text::Run<'a>>>,
     batches: Vec<Batch>,
-    /// Where each image goes, in pixels.
-    images: Vec<([f32; 4], &'a Bitmap)>,
+    images: Vec<(Instance, &'a Bitmap)>,
     /// Areas covered by the current batch's text and images.
     covered: Vec<Rect>,
 }
@@ -133,13 +132,18 @@ impl<'a> Batcher<'a> {
         }
     }
 
-    fn image(&mut self, clip: Rect, area: Rect, bitmap: &'a Bitmap) {
+    fn image(&mut self, clip: Rect, area: Rect, tile: Rect, repeat: [bool; 2], bitmap: &'a Bitmap) {
         if intersect(area, clip).is_none() {
             return;
         }
         // Images draw after boxes, so one that covers text starts afresh.
         self.batch(clip, Some(area));
-        self.images.push((self.view.to_pixels(area), bitmap));
+        let instance = Instance {
+            rect: self.view.to_pixels(area),
+            tile: self.view.to_pixels(tile),
+            repeat: repeat.map(|r| f32::from(u8::from(r))),
+        };
+        self.images.push((instance, bitmap));
         self.covered.push(area);
         if let Some(batch) = self.batches.last_mut() {
             batch.images.end = self.images.len() as u32;
@@ -206,8 +210,14 @@ impl<'a> Batcher<'a> {
                     *colors,
                     *radius,
                 ),
-                DisplayItem::Image { rect, bitmap } => {
-                    self.image(clip, placement.apply(*rect), bitmap);
+                DisplayItem::Image {
+                    rect,
+                    tile,
+                    repeat,
+                    bitmap,
+                } => {
+                    let (area, tile) = (placement.apply(*rect), placement.apply(*tile));
+                    self.image(clip, area, tile, *repeat, bitmap);
                 }
                 DisplayItem::Text {
                     x,

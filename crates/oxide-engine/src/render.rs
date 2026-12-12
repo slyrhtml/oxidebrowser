@@ -9,7 +9,7 @@ use oxide_css::{MediaContext, Stylesheet};
 use oxide_dom::{Document, NodeId, forms::FormState};
 use oxide_layout::{Rect, TextMeasurer};
 use oxide_network::Url;
-use oxide_paint::{DisplayList, Images, ScrollOffsets};
+use oxide_paint::{Bitmap, DisplayList, Images, ScrollOffsets};
 use oxide_style::StyleTree;
 
 /// The styles last computed for a page, and what they were computed for.
@@ -21,6 +21,8 @@ pub struct Snapshot {
     pub(crate) sheets: Arc<Vec<Stylesheet>>,
     pub(crate) base: Url,
     pub(crate) images: Images,
+    /// The background images that have arrived.
+    pub(crate) backgrounds: HashMap<Url, Arc<Bitmap>>,
     pub(crate) forms: FormState,
     pub(crate) styles: StyleCache,
 }
@@ -42,6 +44,9 @@ pub struct Rendered {
     controls: HashSet<NodeId>,
     /// Vertical positions that URL fragments can scroll to.
     pub anchors: HashMap<String, f32>,
+    /// Background images the page shows that have not arrived, for
+    /// [`Page::request_backgrounds`](crate::Page::request_backgrounds).
+    pub backgrounds_wanted: Vec<Url>,
 }
 
 impl Rendered {
@@ -151,7 +156,30 @@ impl Snapshot {
             &self.forms,
             measurer,
         );
-        let display = oxide_paint::paint(&self.document, &styles, &layout, &self.images);
+        // Which background images a page shows is only known once it is
+        // styled and laid out, so painting is what asks for them.
+        let mut wanted = Vec::new();
+        let mut found: HashMap<String, Option<Arc<Bitmap>>> = HashMap::new();
+        let mut background = |written: &str| {
+            if let Some(known) = found.get(written) {
+                return known.clone();
+            }
+            let url = self.base.join(written).ok();
+            let bitmap = url.as_ref().and_then(|u| self.backgrounds.get(u).cloned());
+            if let (None, Some(url)) = (&bitmap, url) {
+                wanted.push(url);
+            }
+            found.insert(written.to_owned(), bitmap.clone());
+            bitmap
+        };
+        let display = oxide_paint::paint(
+            &self.document,
+            &styles,
+            &layout,
+            viewport,
+            &self.images,
+            &mut background,
+        );
 
         let mut urls = HashMap::new();
         let mut controls = HashSet::new();
@@ -177,6 +205,7 @@ impl Snapshot {
             urls,
             controls,
             anchors,
+            backgrounds_wanted: wanted,
         }
     }
 }

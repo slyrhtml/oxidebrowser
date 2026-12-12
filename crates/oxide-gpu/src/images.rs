@@ -4,6 +4,18 @@ use std::{collections::HashMap, ops::Range};
 
 use oxide_paint::Bitmap;
 
+/// What one image on screen needs, in pixels.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct Instance {
+    /// Where to draw: left, top, width and height.
+    pub rect: [f32; 4],
+    /// Where one copy of the image goes.
+    pub tile: [f32; 4],
+    /// Above zero along an axis that repeats.
+    pub repeat: [f32; 2],
+}
+
 struct Uploaded {
     bindings: wgpu::BindGroup,
     used: bool,
@@ -25,7 +37,7 @@ pub(crate) struct ImagePainter {
 fn instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("images"),
-        size: (capacity * size_of::<[f32; 4]>()) as u64,
+        size: (capacity * size_of::<Instance>()) as u64,
         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
@@ -48,9 +60,13 @@ impl ImagePainter {
                 entry_point: Some("vertex"),
                 compilation_options: Default::default(),
                 buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: size_of::<[f32; 4]>() as u64,
+                    array_stride: size_of::<Instance>() as u64,
                     step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x4],
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x4,
+                        1 => Float32x4,
+                        2 => Float32x2,
+                    ],
                 }],
             },
             primitive: wgpu::PrimitiveState {
@@ -82,6 +98,9 @@ impl ImagePainter {
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("images"),
+            // The shader keeps to the edge along axes that do not repeat.
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
@@ -161,7 +180,7 @@ impl ImagePainter {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        images: &[([f32; 4], &Bitmap)],
+        images: &[(Instance, &Bitmap)],
         target: [u32; 2],
     ) {
         self.drawn.clear();
@@ -182,8 +201,8 @@ impl ImagePainter {
         }
         let size = [target[0] as f32, target[1] as f32, 0.0, 0.0];
         queue.write_buffer(&self.screen, 0, bytemuck::cast_slice(&size));
-        let rects: Vec<[f32; 4]> = images.iter().map(|i| i.0).collect();
-        queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&rects));
+        let instances: Vec<Instance> = images.iter().map(|i| i.0).collect();
+        queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&instances));
     }
 
     pub(crate) fn render(&self, pass: &mut wgpu::RenderPass<'_>, range: Range<u32>) {

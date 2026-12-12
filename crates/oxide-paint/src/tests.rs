@@ -26,7 +26,14 @@ fn run(css: &str, html: &str) -> (Document, DisplayList) {
         &Default::default(),
         &mut Fixed,
     );
-    let list = paint(&doc, &styles, &layout, &Images::new());
+    let list = paint(
+        &doc,
+        &styles,
+        &layout,
+        (800.0, 600.0),
+        &Images::new(),
+        &mut |_| None,
+    );
     (doc, list)
 }
 
@@ -154,4 +161,65 @@ fn overflow_on_the_body_does_not_clip() {
     );
     assert!(list.frames.is_empty());
     assert_eq!(list.height, 900.0);
+}
+
+#[test]
+fn background_images_are_sized_placed_and_clipped() {
+    let doc = oxide_html::parse("<!DOCTYPE html><body><div></div>");
+    let css = "body { margin: 0 }
+        div { width: 100px; height: 50px; border: 5px solid; background-image: url(i) }";
+    // The image is 20 by 10.
+    let bitmap = Arc::new(Bitmap::new(1, 1, (20, 10), vec![0; 4]));
+    let draw = |extra: &str| {
+        let sheets = [Stylesheet::parse(css), Stylesheet::parse(extra)];
+        let styles = style_document(&doc, &sheets, &MediaContext::default());
+        let layout = oxide_layout::layout(
+            &doc,
+            &styles,
+            (400.0, 300.0),
+            &Default::default(),
+            &Default::default(),
+            &mut Fixed,
+        );
+        let list = paint(
+            &doc,
+            &styles,
+            &layout,
+            (400.0, 300.0),
+            &Images::new(),
+            &mut |_| Some(bitmap.clone()),
+        );
+        let found = list.items.iter().find_map(|item| match item {
+            DisplayItem::Image { rect, tile, .. } => Some((
+                [rect.x, rect.y, rect.width, rect.height],
+                [tile.x, tile.y, tile.width, tile.height],
+            )),
+            _ => None,
+        });
+        found.expect("the image is drawn")
+    };
+    // Tiled from the padding box, out under the border.
+    assert_eq!(draw(""), ([0.0, 0.0, 110.0, 60.0], [5.0, 5.0, 20.0, 10.0]));
+    assert_eq!(
+        draw("div { background-repeat: no-repeat; background-position: right 4px center }"),
+        ([81.0, 25.0, 20.0, 10.0], [81.0, 25.0, 20.0, 10.0])
+    );
+    assert_eq!(
+        draw("div { background-size: cover; background-position: center }").1,
+        [5.0, 5.0, 100.0, 50.0]
+    );
+    assert_eq!(
+        draw("div { background-size: 50% auto }").1,
+        [5.0, 5.0, 50.0, 25.0]
+    );
+    // A sprite: only what falls within the box is drawn.
+    assert_eq!(
+        draw("div { background-repeat: no-repeat; background-position: -12px 0 }").0,
+        [0.0, 5.0, 13.0, 10.0]
+    );
+    // The page's own image reaches as far as the viewport.
+    assert_eq!(
+        draw("body { background-image: url(i) } div { background-image: none }").0,
+        [0.0, 0.0, 400.0, 300.0]
+    );
 }

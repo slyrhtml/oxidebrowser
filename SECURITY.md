@@ -31,6 +31,8 @@ never reach privileged browser capabilities.
 - Limits on resource size, nesting depth, attributes, selector length, `var()`
   expansion, queued loads, and image count, dimensions and memory. No scripts
   run.
+- A background image is fetched only when a layout shows a box that uses it,
+  under the same rules as other images.
 - Images are decoded by pure-Rust decoders, inside the browser process. A panic
   in one costs only that image.
 - A panic while loading or laying out a page is caught and reported. A panic

@@ -269,3 +269,75 @@ fn calc_that_cannot_be_understood_is_ignored() {
         assert_eq!(style.width, Some(Length::Px(7.0)), "{value}");
     }
 }
+
+#[test]
+fn background_layers_from_the_shorthand_and_longhands() {
+    let layers = |css: &str| {
+        let style = style_of(&format!("#t {{ {css} }}"), "<p id=t>x</p>");
+        let images = style.background_images.clone();
+        let layers: Vec<_> = images.iter().flat_map(|b| b.layers()).collect();
+        let owned: Vec<_> = layers
+            .iter()
+            .map(|l| (l.url.to_owned(), l.position, l.size, l.repeat))
+            .collect();
+        (style.background, owned)
+    };
+    let percent = |x: f32, y: f32| [Length::Percent(x), Length::Percent(y)];
+    let natural = BackgroundSize::Fixed([None; 2]);
+
+    let (color, found) = layers("background: red url(a.png) no-repeat center / cover");
+    assert_eq!(color, RED);
+    assert_eq!(
+        found,
+        [(
+            "a.png".to_owned(),
+            percent(50.0, 50.0),
+            BackgroundSize::Cover,
+            [false, false]
+        )]
+    );
+
+    let (color, found) =
+        layers("background: url('a b.png') repeat-x, url(c.png) bottom right blue");
+    assert_eq!(color, BLUE);
+    assert_eq!(
+        found,
+        [
+            (
+                "a b.png".to_owned(),
+                percent(0.0, 0.0),
+                natural,
+                [true, false]
+            ),
+            (
+                "c.png".to_owned(),
+                percent(100.0, 100.0),
+                natural,
+                [true, true]
+            ),
+        ]
+    );
+
+    // Longhands, with shorter lists repeating and negative sprite offsets.
+    let (_, found) = layers(
+        "background-image: url(a.png), linear-gradient(red, blue), url(b.png);
+         background-position: -10px -20px; background-size: 30px auto, contain",
+    );
+    let at = [Length::Px(-10.0), Length::Px(-20.0)];
+    let wide = BackgroundSize::Fixed([Some(Length::Px(30.0)), None]);
+    assert_eq!(
+        found,
+        [
+            ("a.png".to_owned(), at, wide, [true, true]),
+            ("b.png".to_owned(), at, wide, [true, true]),
+        ]
+    );
+
+    // A later shorthand resets everything, and a bad value changes nothing.
+    let (color, found) = layers("background-image: url(a.png); background: #00f");
+    assert_eq!((color, found.len()), (BLUE, 0));
+    let (_, found) = layers("background-image: url(a.png); background-image: 3px");
+    assert_eq!(found.len(), 1);
+    let (_, found) = layers("background-image: url(a.png); background-image: none");
+    assert!(found.is_empty());
+}

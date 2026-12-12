@@ -15,7 +15,7 @@ use oxide_network::{Client, Purpose, Url};
 use oxide_paint::{Bitmap, Images};
 
 /// Most different images loaded for one page.
-const MAX_IMAGES: usize = 200;
+pub(crate) const MAX_IMAGES: usize = 200;
 /// Images fetched at once.
 const AT_ONCE: usize = 6;
 /// Longest side of an image as it is kept; larger ones are scaled down.
@@ -25,7 +25,7 @@ const MAX_DECODED_SIDE: u32 = 16_384;
 /// Memory one image may take while being decoded.
 const MAX_DECODE_BYTES: u64 = 128 * 1024 * 1024;
 /// Pixels kept for one page.
-const MAX_PAGE_BYTES: usize = 256 * 1024 * 1024;
+pub(crate) const MAX_PAGE_BYTES: usize = 256 * 1024 * 1024;
 
 /// An image one or more elements ask for.
 #[derive(Debug, Clone)]
@@ -125,33 +125,50 @@ pub(crate) fn load(
     requests: &[ImageRequest],
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Images {
+    let urls: Vec<&Url> = requests.iter().map(|r| &r.url).collect();
+    let mut images = Images::new();
+    for (index, bitmap) in fetch_all(client, page, &urls, cancelled) {
+        for &node in &requests[index].nodes {
+            images.insert(node, bitmap.clone());
+        }
+    }
+    images
+}
+
+/// Fetches and decodes each address, giving those that worked with their place
+/// in `urls`.
+pub(crate) fn fetch_all(
+    client: &Client,
+    page: &Url,
+    urls: &[&Url],
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Vec<(usize, Arc<Bitmap>)> {
     let next = AtomicUsize::new(0);
     let kept = AtomicUsize::new(0);
-    let loaded = Mutex::new(Images::new());
+    let loaded = Mutex::new(Vec::new());
     std::thread::scope(|scope| {
-        for _ in 0..AT_ONCE.min(requests.len()) {
+        for _ in 0..AT_ONCE.min(urls.len()) {
             scope.spawn(|| {
                 while !cancelled() && kept.load(Ordering::Relaxed) < MAX_PAGE_BYTES {
-                    let Some(request) = requests.get(next.fetch_add(1, Ordering::Relaxed)) else {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(&url) = urls.get(index) else {
                         break;
                     };
                     // A panic in a decoder costs one image, not the page.
                     let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        fetch(client, &request.url, page)
+                        fetch(client, url, page)
                     }));
                     let bitmap = match decoded {
                         Ok(Ok(bitmap)) => Arc::new(bitmap),
                         Ok(Err(error)) => {
-                            tracing::debug!(url = %request.url, "image: {error}");
+                            tracing::debug!(%url, "image: {error}");
                             continue;
                         }
                         Err(_) => continue,
                     };
                     kept.fetch_add(bitmap.rgba.len(), Ordering::Relaxed);
                     if let Ok(mut loaded) = loaded.lock() {
-                        for &node in &request.nodes {
-                            loaded.insert(node, bitmap.clone());
-                        }
+                        loaded.push((index, bitmap));
                     }
                 }
             });

@@ -9,7 +9,7 @@ mod forms;
 mod images;
 mod render;
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use oxide_css::{MediaList, Stylesheet, tokenize};
 use oxide_dom::{Document, forms::FormState};
@@ -66,6 +66,9 @@ pub struct Page {
     sheets: Arc<Vec<Stylesheet>>,
     base: Url,
     images: Images,
+    /// Background images by address. `None` for one asked for that has not
+    /// arrived, or never will.
+    backgrounds: HashMap<Url, Option<Arc<Bitmap>>>,
     /// What the user has typed and ticked.
     forms: FormState,
     styles: render::StyleCache,
@@ -106,6 +109,21 @@ impl Engine {
         images::load(&self.client, page, requests, cancelled)
     }
 
+    /// Fetches and decodes the background images that
+    /// [`Page::request_backgrounds`] listed, for [`Page::add_backgrounds`].
+    pub fn load_backgrounds(
+        &self,
+        page: &Url,
+        urls: &[Url],
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Vec<(Url, Arc<Bitmap>)> {
+        let asked: Vec<&Url> = urls.iter().collect();
+        images::fetch_all(&self.client, page, &asked, cancelled)
+            .into_iter()
+            .map(|(index, bitmap)| (urls[index].clone(), bitmap))
+            .collect()
+    }
+
     /// Collects `<style>` and `<link rel=stylesheet>` in document order.
     fn load_stylesheets(&self, page: &mut Page) {
         let mut sheets = Vec::new();
@@ -116,6 +134,8 @@ impl Engine {
                 continue;
             };
             let media = element.attr("media").unwrap_or("").to_owned();
+            // Where an external sheet came from.
+            let mut from = None::<Url>;
             let source = match element.name.as_str() {
                 "style" => doc.text_content(node),
                 "link" => {
@@ -136,7 +156,10 @@ impl Engine {
                     }
                     external += 1;
                     match self.stylesheet(&page.base, &page.url, href) {
-                        Ok(source) => source,
+                        Ok((address, source)) => {
+                            from = Some(address);
+                            source
+                        }
                         Err(error) => {
                             page.notes.push(format!("stylesheet {href}: {error}"));
                             continue;
@@ -146,6 +169,10 @@ impl Engine {
                 _ => continue,
             };
             let mut sheet = Stylesheet::parse(&source);
+            if let Some(from) = &from {
+                // Its relative addresses are relative to the sheet itself.
+                sheet.resolve_urls(|url| from.join(url).ok().map(String::from));
+            }
             if !media.trim().is_empty() {
                 let condition = Arc::new(MediaList::parse(&tokenize(&media)));
                 for rule in &mut sheet.rules {
@@ -157,7 +184,8 @@ impl Engine {
         page.sheets = Arc::new(sheets);
     }
 
-    fn stylesheet(&self, base: &Url, page: &Url, href: &str) -> Result<String, LoadError> {
+    /// The text of a stylesheet and the address it turned out to have.
+    fn stylesheet(&self, base: &Url, page: &Url, href: &str) -> Result<(Url, String), LoadError> {
         let url = base.join(href).map_err(|_| LoadError::BadUrl)?;
         let response = self
             .client
@@ -174,7 +202,8 @@ impl Engine {
         {
             return Err(LoadError::Unsupported(format!("{kind} as a stylesheet")));
         }
-        Ok(oxide_html::decode(&response.body, response.charset.as_deref()).0)
+        let source = oxide_html::decode(&response.body, response.charset.as_deref()).0;
+        Ok((response.url, source))
     }
 }
 
@@ -239,6 +268,7 @@ impl Page {
             sheets: Arc::new(sheets),
             base,
             images: Images::new(),
+            backgrounds: HashMap::new(),
             forms: FormState::default(),
             styles: Default::default(),
         }
@@ -254,6 +284,39 @@ impl Page {
         self.images.extend(images);
     }
 
+    /// Takes the background images a layout turned out to want and gives back
+    /// those not asked for before, which are now the caller's to load.
+    pub fn request_backgrounds(&mut self, wanted: &[Url]) -> Vec<Url> {
+        let mut new = Vec::new();
+        for url in wanted {
+            if self.backgrounds.len() >= images::MAX_IMAGES {
+                break;
+            }
+            if !self.backgrounds.contains_key(url) {
+                self.backgrounds.insert(url.clone(), None);
+                new.push(url.clone());
+            }
+        }
+        new
+    }
+
+    /// Shows loaded background images from the next [`render`](Self::render) on.
+    pub fn add_backgrounds(&mut self, loaded: Vec<(Url, Arc<Bitmap>)>) {
+        let mut kept: usize = self
+            .backgrounds
+            .values()
+            .flatten()
+            .map(|b| b.rgba.len())
+            .sum();
+        for (url, bitmap) in loaded {
+            kept += bitmap.rgba.len();
+            if kept > images::MAX_PAGE_BYTES {
+                break;
+            }
+            self.backgrounds.insert(url, Some(bitmap));
+        }
+    }
+
     pub fn document(&self) -> &Document {
         &self.document
     }
@@ -266,6 +329,11 @@ impl Page {
             sheets: self.sheets.clone(),
             base: self.base.clone(),
             images: self.images.clone(),
+            backgrounds: self
+                .backgrounds
+                .iter()
+                .filter_map(|(url, bitmap)| Some((url.clone(), bitmap.clone()?)))
+                .collect(),
             forms: self.forms.clone(),
             styles: self.styles.clone(),
         }

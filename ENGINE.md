@@ -41,6 +41,9 @@ document.
 - The display list is in CSS painting order. The GPU draws it in batches, each
   its boxes then its text, and starts a new batch when the clip changes or a box
   must cover earlier text.
+- A tiled background is one rectangle whose texture repeats, however small the
+  tile. Painting is what finds out which background images are wanted:
+  `Rendered::backgrounds_wanted` lists those that have not arrived.
 - Scroll positions are not part of layout. The display list records clip, scroll
   and fixed regions, and positions are applied when drawing and hit testing.
 - An inline element containing a block is treated as a block.

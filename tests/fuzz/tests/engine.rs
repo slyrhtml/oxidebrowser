@@ -1,8 +1,10 @@
 //! Malformed markup, styles and images must not panic or overflow the stack.
 
+use std::sync::Arc;
+
 use oxide_css::Stylesheet;
 use oxide_engine::{
-    Effect, Engine, Font, Key, MediaContext, Page, ScrollOffsets, TextMeasurer, Url,
+    Bitmap, Effect, Engine, Font, Key, MediaContext, Page, ScrollOffsets, TextMeasurer, Url,
 };
 use oxide_fuzz::{Random, run};
 
@@ -139,6 +141,21 @@ const CSS: &[&str] = &[
     "white-space: pre;",
     "border-collapse: collapse;",
     "border-spacing: ",
+    "background: ",
+    "background-image: ",
+    "background-position: ",
+    "background-size: ",
+    "background-repeat: ",
+    "url(a.png) ",
+    "url('b.png') ",
+    "url(",
+    "linear-gradient(",
+    "cover ",
+    "contain ",
+    "right ",
+    "bottom ",
+    "center ",
+    "no-repeat ",
     "box-sizing: border-box;",
     "auto",
     "inherit",
@@ -192,6 +209,17 @@ fn exercise(random: &mut Random, mut page: Page) {
         height: viewport,
         ..MediaContext::default()
     };
+    let rendered = page.render(&media, &mut Measure);
+    // Pretend the background images arrived, in awkward sizes.
+    let asked = page.request_backgrounds(&rendered.backgrounds_wanted);
+    let arrived = asked
+        .into_iter()
+        .map(|url| {
+            let natural = *random.pick(&[(0, 0), (1, 1), (7, 4096), (u32::MAX, 1), (640, 480)]);
+            (url, Arc::new(Bitmap::new(1, 1, natural, vec![0; 4])))
+        })
+        .collect();
+    page.add_backgrounds(arrived);
     let rendered = page.render(&media, &mut Measure);
     let offsets = ScrollOffsets::new();
     rendered.target_at([5.0, 5.0], [0.0, 0.0], [viewport, viewport], &offsets);
@@ -253,6 +281,7 @@ fn url() -> Url {
 #[test]
 fn damaged_pages_load_lay_out_and_take_input() {
     let fixtures = [
+        include_str!("../../fixtures/backgrounds.html"),
         include_str!("../../fixtures/forms.html"),
         include_str!("../../fixtures/grid.html"),
         include_str!("../../fixtures/tables.html"),

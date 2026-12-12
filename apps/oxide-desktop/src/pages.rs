@@ -20,6 +20,8 @@ pub struct PageState {
     pub loading: bool,
     /// The page is shown but its images are still on the way.
     awaiting_images: bool,
+    /// Batches of background images still on the way.
+    awaiting_backgrounds: usize,
     /// Kept on screen while its replacement loads.
     pub page: Option<Box<Page>>,
     pub error: Option<String>,
@@ -110,7 +112,7 @@ impl Pages {
     pub fn loading(&self) -> bool {
         self.states
             .values()
-            .any(|s| s.loading || s.awaiting_images || s.laying_out())
+            .any(|s| s.loading || s.awaiting_images || s.awaiting_backgrounds > 0 || s.laying_out())
     }
 
     /// Brings page states in line with the tabs, starting loads as needed.
@@ -194,6 +196,7 @@ impl Pages {
         state.error = None;
         state.loading = true;
         state.awaiting_images = false;
+        state.awaiting_backgrounds = 0;
         if let Err(error) = self.loader.load(tab, self.generation, request) {
             state.loading = false;
             state.error = Some(error);
@@ -217,6 +220,16 @@ impl Pages {
                     if let Some(page) = &mut state.page {
                         page.add_images(images);
                         // Lay out again, keeping the scroll position.
+                        state.revision += 1;
+                    }
+                    continue;
+                }
+                Outcome::Backgrounds(loaded) => {
+                    state.awaiting_backgrounds = state.awaiting_backgrounds.saturating_sub(1);
+                    if let Some(page) = &mut state.page
+                        && !loaded.is_empty()
+                    {
+                        page.add_backgrounds(loaded);
                         state.revision += 1;
                     }
                     continue;
@@ -265,7 +278,25 @@ impl Pages {
             }
             state.arrived = Some((done.media, done.revision));
             match done.rendered {
-                Some(rendered) => state.rendered = Some(rendered),
+                Some(rendered) => {
+                    // A page being replaced asks for nothing more.
+                    if let Some(page) = &mut state.page
+                        && !state.loading
+                    {
+                        let urls = page.request_backgrounds(&rendered.backgrounds_wanted);
+                        if !urls.is_empty()
+                            && self.loader.load_backgrounds(
+                                done.tab,
+                                state.generation,
+                                page.url.clone(),
+                                urls,
+                            )
+                        {
+                            state.awaiting_backgrounds += 1;
+                        }
+                    }
+                    state.rendered = Some(rendered);
+                }
                 None => {
                     state.page = None;
                     state.forget_layout();

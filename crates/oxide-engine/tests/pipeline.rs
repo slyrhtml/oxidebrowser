@@ -21,6 +21,11 @@ fn fixture(name: &str) -> Url {
     Url::from_file_path(path).unwrap()
 }
 
+/// The address of a file among the fixtures that may not be there.
+fn fixture_address(name: &str) -> Url {
+    fixture("index.html").join(name).unwrap()
+}
+
 fn load(name: &str) -> oxide_engine::Page {
     Engine::new()
         .load(&Request {
@@ -113,4 +118,41 @@ fn images_are_loaded_and_drawn_at_their_size() {
         assert!(sizes.contains(&expected), "{expected:?} in {sizes:?}");
     }
     assert_eq!(sizes.len(), 9, "the missing ones are not drawn");
+}
+
+#[test]
+fn background_images_are_asked_for_by_painting_and_then_drawn() {
+    let engine = Engine::new();
+    let mut page = load("backgrounds.html");
+    assert_eq!(page.notes, Vec::<String>::new());
+    let drawn = |page: &oxide_engine::Page| {
+        let rendered = page.render(&MediaContext::default(), &mut Fixed);
+        let images = rendered
+            .display
+            .items
+            .iter()
+            .filter(|item| matches!(item, DisplayItem::Image { .. }))
+            .count();
+        (images, rendered.backgrounds_wanted)
+    };
+    let (images, wanted) = drawn(&page);
+    assert_eq!(images, 0, "nothing is drawn before loading");
+    // Each address once, relative to the stylesheet that named it.
+    let mut expected = ["ring.png", "landscape.png", "no-such-file.png"].map(fixture_address);
+    expected.sort();
+    let mut asked = wanted.clone();
+    asked.sort();
+    assert_eq!(asked, expected);
+
+    let urls = page.request_backgrounds(&wanted);
+    assert_eq!(urls.len(), 3);
+    assert!(page.request_backgrounds(&wanted).is_empty(), "asked once");
+    let loaded = engine.load_backgrounds(&page.url, &urls, &|| false);
+    assert_eq!(loaded.len(), 2);
+    page.add_backgrounds(loaded);
+    let (images, wanted) = drawn(&page);
+    // Eight boxes with one image each, and one with two.
+    assert_eq!(images, 9);
+    assert_eq!(wanted, [fixture_address("no-such-file.png")]);
+    assert!(page.request_backgrounds(&wanted).is_empty());
 }

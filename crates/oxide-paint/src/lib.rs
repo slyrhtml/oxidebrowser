@@ -10,7 +10,9 @@ use oxide_dom::{
     forms::{ControlKind, control_kind, labelled_control},
 };
 use oxide_layout::{BoxFragment, Content, Control, Font, Layout, Line, Rect, TextRun};
-use oxide_style::{Color, Edges, Position, StyleTree};
+use oxide_style::{
+    Background, BackgroundLayer, BackgroundSize, Color, ComputedStyle, Edges, Position, StyleTree,
+};
 
 pub use bitmap::{Bitmap, Images};
 pub use frames::{Frame, FrameKind, Hit, Placement, ScrollOffsets, intersect};
@@ -40,8 +42,14 @@ pub enum DisplayItem {
         font: Font,
         color: Color,
     },
-    /// An image stretched to fill `rect`.
-    Image { rect: Rect, bitmap: Arc<Bitmap> },
+    /// An image shown within `rect`. One copy of it covers `tile`, and along an
+    /// axis that repeats, further copies cover the rest of `rect`.
+    Image {
+        rect: Rect,
+        tile: Rect,
+        repeat: [bool; 2],
+        bitmap: Arc<Bitmap>,
+    },
     /// The items that follow belong to this frame, or to none.
     Frame(Option<usize>),
     /// Where the scroll position of a scroll frame should be shown.
@@ -62,7 +70,17 @@ pub struct DisplayList {
     pub height: f32,
 }
 
-pub fn paint(doc: &Document, styles: &StyleTree, layout: &Layout, images: &Images) -> DisplayList {
+/// Gives the image at an address written in a stylesheet, once it has arrived.
+pub type Backgrounds<'a> = dyn FnMut(&str) -> Option<Arc<Bitmap>> + 'a;
+
+pub fn paint(
+    doc: &Document,
+    styles: &StyleTree,
+    layout: &Layout,
+    viewport: (f32, f32),
+    images: &Images,
+    backgrounds: &mut Backgrounds<'_>,
+) -> DisplayList {
     // The page background comes from <html>, or failing that <body>, and fills
     // the canvas instead of the element's own box.
     let root = layout.root.as_ref().and_then(|r| r.node);
@@ -73,18 +91,24 @@ pub fn paint(doc: &Document, styles: &StyleTree, layout: &Layout, images: &Image
             .find(|&n| doc.tag(n) == Some("body"))
     });
     let background = |node: Option<NodeId>| {
-        node.and_then(|n| styles.get(n))
-            .map(|s| s.background)
-            .filter(|c| c.a > 0)
-            .map(|c| (node, c))
+        let style = node.and_then(|n| styles.get(n))?;
+        let images = style
+            .background_images
+            .as_ref()
+            .filter(|i| i.layers().next().is_some());
+        (style.background.a > 0 || images.is_some()).then_some((node, style))
     };
     let canvas = background(root).or_else(|| background(body));
 
     let mut painter = Painter {
         doc,
         images,
+        backgrounds,
         list: DisplayList {
-            canvas: canvas.map_or(Color::WHITE, |c| c.1),
+            canvas: canvas
+                .map(|c| c.1.background)
+                .filter(|c| c.a > 0)
+                .unwrap_or(Color::WHITE),
             items: Vec::new(),
             frames: Vec::new(),
             hits: Vec::new(),
@@ -100,6 +124,9 @@ pub fn paint(doc: &Document, styles: &StyleTree, layout: &Layout, images: &Image
     if let Some(root) = &layout.root {
         painter.stacking_context(root, None);
         painter.switch(None);
+        if let Some((_, style)) = canvas {
+            painter.canvas_images(style, root.rect, viewport);
+        }
     }
     painter.list
 }
@@ -116,9 +143,10 @@ impl Entry<'_> {
     }
 }
 
-struct Painter<'a> {
+struct Painter<'a, 'b> {
     doc: &'a Document,
     images: &'a Images,
+    backgrounds: &'a mut Backgrounds<'b>,
     list: DisplayList,
     canvas_owner: Option<NodeId>,
     viewport_elements: [Option<NodeId>; 2],
@@ -164,7 +192,7 @@ fn extent(fragment: &BoxFragment, right: &mut f32, bottom: &mut f32) {
     }
 }
 
-impl<'a> Painter<'a> {
+impl<'a> Painter<'a, '_> {
     fn switch(&mut self, frame: Option<usize>) {
         if self.current != frame {
             self.current = frame;
@@ -344,6 +372,17 @@ impl<'a> Painter<'a> {
         let owns_canvas = fragment.node.is_some() && fragment.node == self.canvas_owner;
         if !owns_canvas && !style.masked {
             self.rect(fragment.rect, style.background, style.border_radius);
+            if let Some(background) = &style.background_images {
+                // Placed within the padding box, and seen under the border too.
+                let widths = style.border_width();
+                let area = Rect {
+                    x: fragment.rect.x + widths.left,
+                    y: fragment.rect.y + widths.top,
+                    width: fragment.rect.width - widths.left - widths.right,
+                    height: fragment.rect.height - widths.top - widths.bottom,
+                };
+                self.background_images(background, area, fragment.rect);
+            }
         }
         self.border(fragment);
         if fragment.control.is_some_and(|c| c.focused) {
@@ -352,7 +391,8 @@ impl<'a> Painter<'a> {
         // A link or control that is a box is clickable all over. A positioned box with a
         // background hides what is under it from clicks.
         let own_target = fragment.node.filter(|&n| self.is_target(n));
-        if own_target.is_some() || (positioned(fragment) && style.background.a > 0) {
+        let covers = style.background.a > 0 || style.background_images.is_some();
+        if own_target.is_some() || (positioned(fragment) && covers) {
             self.list.hits.push(Hit {
                 rect: fragment.rect,
                 frame,
@@ -602,8 +642,64 @@ impl<'a> Painter<'a> {
         if rect.width > 0.0 && rect.height > 0.0 {
             self.switch(frame);
             let bitmap = bitmap.clone();
-            self.list.items.push(DisplayItem::Image { rect, bitmap });
+            self.list.items.push(DisplayItem::Image {
+                rect,
+                tile: rect,
+                repeat: [false; 2],
+                bitmap,
+            });
         }
+    }
+
+    /// The layers of a background placed by `area` and clipped to `bounds`,
+    /// the bottom one first.
+    fn background_images(&mut self, background: &Background, area: Rect, bounds: Rect) {
+        for layer in background.layers().rev() {
+            let Some(bitmap) = (self.backgrounds)(layer.url) else {
+                continue;
+            };
+            let Some(tile) = tile(&layer, area, bitmap.natural) else {
+                continue;
+            };
+            // Along an axis that does not repeat, there is only the one copy.
+            let mut rect = bounds;
+            if !layer.repeat[0] {
+                let left = rect.x.max(tile.x);
+                rect.width = rect.right().min(tile.right()) - left;
+                rect.x = left;
+            }
+            if !layer.repeat[1] {
+                let top = rect.y.max(tile.y);
+                rect.height = rect.bottom().min(tile.bottom()) - top;
+                rect.y = top;
+            }
+            if rect.width > 0.0 && rect.height > 0.0 {
+                self.list.items.push(DisplayItem::Image {
+                    rect,
+                    tile,
+                    repeat: layer.repeat,
+                    bitmap,
+                });
+            }
+        }
+    }
+
+    /// The page's own background images, which go under everything and reach
+    /// as far as the page or the viewport does.
+    fn canvas_images(&mut self, style: &ComputedStyle, root: Rect, viewport: (f32, f32)) {
+        let Some(background) = &style.background_images else {
+            return;
+        };
+        let canvas = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: self.list.width.max(viewport.0),
+            height: self.list.height.max(viewport.1),
+        };
+        let painted = self.list.items.len();
+        self.background_images(background, root, canvas);
+        let added = self.list.items.len() - painted;
+        self.list.items.rotate_right(added);
     }
 
     fn border(&mut self, fragment: &BoxFragment) {
@@ -659,6 +755,37 @@ impl<'a> Painter<'a> {
             line(run.baseline - run.font.size * 0.28);
         }
     }
+}
+
+/// Where the first copy of a background image goes.
+fn tile(layer: &BackgroundLayer<'_>, area: Rect, natural: (u32, u32)) -> Option<Rect> {
+    let (width, height) = (natural.0 as f32, natural.1 as f32);
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let (across, down) = (area.width / width, area.height / height);
+    let size = match layer.size {
+        BackgroundSize::Cover => (width * across.max(down), height * across.max(down)),
+        BackgroundSize::Contain => (width * across.min(down), height * across.min(down)),
+        BackgroundSize::Fixed([w, h]) => {
+            let w = w.map(|w| w.resolve(area.width));
+            let h = h.map(|h| h.resolve(area.height));
+            match (w, h) {
+                (Some(w), Some(h)) => (w, h),
+                // The other side keeps the image's shape.
+                (Some(w), None) => (w, height * w / width),
+                (None, Some(h)) => (width * h / height, h),
+                (None, None) => (width, height),
+            }
+        }
+    };
+    (size.0 > 0.0 && size.1 > 0.0).then(|| Rect {
+        // A percentage lines up that point of the image with that of the area.
+        x: area.x + layer.position[0].resolve(area.width - size.0),
+        y: area.y + layer.position[1].resolve(area.height - size.1),
+        width: size.0,
+        height: size.1,
+    })
 }
 
 fn inset(rect: Rect, by: f32) -> Rect {

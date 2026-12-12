@@ -1,0 +1,15 @@
+/* Addresses here are relative to this file, not to the page. */
+body { margin: 0; font-family: sans-serif; background: #eef1f4 }
+h1 { font-size: 20px; margin: 12px 16px }
+p { margin: 4px 16px }
+.box { width: 360px; height: 120px; margin: 8px 16px 20px; border: 4px dashed #888;
+       background-color: #fff; background-image: url(../ring.png) }
+.tiled { background-repeat: repeat }
+.across { background-repeat: repeat-x }
+.once { background: #fff url("../ring.png") no-repeat }
+.corner { background: #fff url(../ring.png) no-repeat right 12px bottom 8px }
+.cover { background: url(../landscape.png) center / cover no-repeat }
+.contain { background: #222 url(../landscape.png) center / contain no-repeat }
+.sized { background-size: 60px auto }
+.layers { background: url(../ring.png) no-repeat center, url(../landscape.png) 0 0 / 100% 100% }
+.missing { background-image: url(../no-such-file.png) }

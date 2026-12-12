@@ -33,6 +33,33 @@ pub struct Stylesheet {
 }
 
 impl Stylesheet {
+    /// Replaces the addresses in `url()`, for a sheet whose relative ones are
+    /// not relative to the document. `resolve` returning `None` keeps one.
+    pub fn resolve_urls(&mut self, resolve: impl Fn(&str) -> Option<String>) {
+        for rule in &mut self.rules {
+            for declaration in &mut rule.declarations {
+                let mut in_url = false;
+                for token in &mut declaration.value {
+                    match token {
+                        Token::Url(url) => {
+                            if let Some(resolved) = resolve(url) {
+                                *url = resolved;
+                            }
+                        }
+                        Token::Function(name) => in_url = name == "url",
+                        Token::String(url) if in_url => {
+                            if let Some(resolved) = resolve(url) {
+                                *url = resolved;
+                            }
+                        }
+                        Token::RightParen => in_url = false,
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
     /// Never fails: anything not understood is skipped.
     pub fn parse(source: &str) -> Self {
         let mut sheet = Self::default();

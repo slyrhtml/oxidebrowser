@@ -6,9 +6,10 @@ use oxide_css::Token;
 use std::sync::Arc;
 
 use crate::{
+    background::{self, Background},
     computed::*,
     grid::{self, GridStyle},
-    values::{Color, Length, Units, color, components, keyword, length},
+    values::{Length, Units, color, components, keyword, length},
 };
 
 /// Which of the four sides a shorthand's 1–4 values go to.
@@ -123,21 +124,10 @@ pub(crate) fn expand(name: &str, value: &[Token]) -> Vec<(String, Vec<Token>)> {
         "border-right" => border_side("right").into(),
         "border-bottom" => border_side("bottom").into(),
         "border-left" => border_side("left").into(),
-        // Only the color of a background is supported.
-        "background" => {
-            let color_part = parts
-                .iter()
-                .find(|p| color(p, Color::BLACK).is_some())
-                .map(|p| p.to_vec())
-                .unwrap_or_else(|| {
-                    if global {
-                        value.to_vec()
-                    } else {
-                        vec![Token::Ident("transparent".into())]
-                    }
-                });
-            vec![("background-color".to_owned(), color_part)]
-        }
+        "background" if !global => background::shorthand(value),
+        "background" => ["color", "image", "position", "size", "repeat"]
+            .map(|part| (format!("background-{part}"), value.to_vec()))
+            .into(),
         "flex" => flex_shorthand(value, &parts, global),
         "flex-flow" => {
             let pick = |words: &[&str], fallback: &str| {
@@ -414,6 +404,15 @@ fn copy(name: &str, from: &ComputedStyle, to: &mut ComputedStyle) {
         "text-decoration-line" => to.decoration = from.decoration,
         "display" => to.display = from.display,
         "background-color" => to.background = from.background,
+        "background-image" | "background-position" | "background-size" | "background-repeat" => {
+            if to.background_images.is_some() || from.background_images.is_some() {
+                let target = Arc::make_mut(to.background_images.get_or_insert_default());
+                match &from.background_images {
+                    Some(from) => background::copy(name, from, target),
+                    None => background::copy(name, &Background::default(), target),
+                }
+            }
+        }
         "border-radius" => to.border_radius = from.border_radius,
         "width" => to.width = from.width,
         "height" => to.height = from.height,
@@ -588,6 +587,15 @@ fn set(style: &mut ComputedStyle, name: &str, value: &[Token], context: Context<
         }
         "color" => style.color = color(single()?, context.parent.color)?,
         "background-color" => style.background = color(single()?, style.color)?,
+        "background-image" | "background-position" | "background-size" | "background-repeat" => {
+            // Worked on apart, so that a bad value changes nothing.
+            let mut changed = match &style.background_images {
+                Some(images) => (**images).clone(),
+                None => Background::default(),
+            };
+            background::set(&mut changed, name, value, units)?;
+            style.background_images = Some(Arc::new(changed));
+        }
         "font-size" => {
             let parent = context.parent.font_size;
             let px = match word.and_then(|w| size_keyword(w, parent)) {
