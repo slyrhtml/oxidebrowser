@@ -51,6 +51,8 @@ pub enum Purpose<'a> {
     UserNavigation,
     /// A link in a document was followed.
     LinkNavigation { from: &'a Url },
+    /// A form in a document was sent.
+    FormSubmission { from: &'a Url },
     /// A document asked for a stylesheet or other part of itself.
     Subresource { from: &'a Url },
 }
@@ -59,18 +61,25 @@ pub enum Purpose<'a> {
 pub fn check(target: &Url, purpose: Purpose<'_>) -> Result<(), FetchError> {
     let from = match purpose {
         Purpose::UserNavigation => return Ok(()),
-        Purpose::LinkNavigation { from } | Purpose::Subresource { from } => from,
+        Purpose::LinkNavigation { from }
+        | Purpose::FormSubmission { from }
+        | Purpose::Subresource { from } => from,
     };
     if target.scheme() == "file" && from.scheme() != "file" {
         return Err(FetchError::Blocked(
             "web pages may not open or read local files",
         ));
     }
-    if matches!(purpose, Purpose::Subresource { .. })
-        && from.scheme() == "https"
-        && target.scheme() == "http"
-    {
-        return Err(FetchError::Blocked("insecure content on a secure page"));
+    if from.scheme() == "https" && target.scheme() == "http" {
+        match purpose {
+            Purpose::Subresource { .. } => {
+                return Err(FetchError::Blocked("insecure content on a secure page"));
+            }
+            Purpose::FormSubmission { .. } => {
+                return Err(FetchError::Blocked("insecure form on a secure page"));
+            }
+            _ => {}
+        }
     }
     Ok(())
 }
@@ -109,7 +118,7 @@ impl Client {
     pub fn fetch(&self, url: &Url, purpose: Purpose<'_>) -> Result<Response, FetchError> {
         check(url, purpose)?;
         let response = match url.scheme() {
-            "http" | "https" => self.http(url)?,
+            "http" | "https" => self.http(url, None)?,
             "file" => file(url)?,
             "data" => data(url)?,
             other => return Err(FetchError::Scheme(other.to_owned())),
@@ -118,12 +127,39 @@ impl Client {
         Ok(response)
     }
 
-    fn http(&self, url: &Url) -> Result<Response, FetchError> {
+    /// Sends an `application/x-www-form-urlencoded` body. A redirect that
+    /// would send it again is not followed.
+    pub fn post_form(
+        &self,
+        url: &Url,
+        purpose: Purpose<'_>,
+        body: &[u8],
+    ) -> Result<Response, FetchError> {
+        check(url, purpose)?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(FetchError::Blocked(
+                "forms can only be posted to web servers",
+            ));
+        }
+        let response = self.http(url, Some(body))?;
+        check(&response.url, purpose)?;
+        Ok(response)
+    }
+
+    fn http(&self, url: &Url, form: Option<&[u8]>) -> Result<Response, FetchError> {
         let network = |e: ureq::Error| match e {
             ureq::Error::BodyExceedsLimit(_) => FetchError::TooLarge,
             e => FetchError::Network(e.to_string()),
         };
-        let mut response = self.agent.get(url.as_str()).call().map_err(network)?;
+        let sent = match form {
+            Some(body) => self
+                .agent
+                .post(url.as_str())
+                .header("content-type", "application/x-www-form-urlencoded")
+                .send(body),
+            None => self.agent.get(url.as_str()).call(),
+        };
+        let mut response = sent.map_err(network)?;
         let final_url = Url::parse(&response.get_uri().to_string())
             .map_err(|e| FetchError::Network(format!("bad redirect target: {e}")))?;
         let header = response

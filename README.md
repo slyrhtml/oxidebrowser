@@ -23,13 +23,15 @@ cargo test --workspace
 - PNG, JPEG, GIF and WebP images
 - Flexbox, tables, floats, `inline-block`, relative, absolute and fixed positioning, `z-index`
   and scrolling boxes
+- Forms: text fields, checkboxes, radio buttons, selects and buttons, sent by
+  GET or POST
 - Links, fragment links, scrolling by wheel, keyboard and scrollbar
 
 ## What does not
 
-No JavaScript, SVG, forms, grid, cookies,
-persistence, find in page, or process isolation. Pages that depend on these look
-wrong. There is no search engine: type a full address. Some sites refuse
+No JavaScript, SVG, grid, cookies (so signing
+in does not work), persistence, find in page, or process isolation. Pages that
+depend on these look wrong or do not work. There is no search engine: type a full address. Some sites refuse
 unfamiliar browsers. See [COMPATIBILITY.md](COMPATIBILITY.md).
 
 | Shortcut (Cmd on macOS, Ctrl elsewhere) | Action |
@@ -41,7 +43,8 @@ unfamiliar browsers. See [COMPATIBILITY.md](COMPATIBILITY.md).
 | Cmd+1 to Cmd+8 | Select tab |
 | Cmd + / − / 0 | Page zoom |
 | Cmd+click, middle click | Open link in a new tab |
-| Arrows, Space, Page Up/Down, Home, End | Scroll |
+| Arrows, Space, Page Up/Down, Home, End | Scroll, outside form fields |
+| Tab / Shift+Tab, Escape | Next / previous form control, leave it |
 | Cmd+, | Settings |
 
 ## Documentation

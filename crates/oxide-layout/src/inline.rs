@@ -21,6 +21,8 @@ struct Piece<'a> {
     span: &'a Span,
     width: f32,
     atom: Option<Atom>,
+    /// The text caret goes here.
+    caret: bool,
 }
 
 /// An `inline-block` on its way into a line.
@@ -70,6 +72,7 @@ impl<'a> Lines<'a> {
             span,
             width,
             atom: None,
+            caret: false,
         });
     }
 
@@ -106,6 +109,7 @@ impl<'a> Lines<'a> {
             span,
             width: Self::measure(context, " ", span),
             atom: None,
+            caret: false,
         });
         let space_width = space.as_ref().map_or(0.0, |s| s.width);
         // The tolerance keeps rounding from wrapping text that exactly fits.
@@ -137,6 +141,8 @@ impl<'a> Lines<'a> {
                 Some(run)
                     if std::ptr::eq(run.span, piece.span)
                         && !piece.text.is_empty()
+                        && !piece.caret
+                        && !run.caret
                         && run.atom.is_none() =>
                 {
                     run.text.push_str(&piece.text);
@@ -180,13 +186,18 @@ impl<'a> Lines<'a> {
         let baseline = self.y + ascent;
         let mut out = Vec::with_capacity(runs.len());
         let mut boxes = Vec::new();
+        let mut caret_at = None;
         for Piece {
             text,
             span,
             width,
             atom,
+            caret,
         } in runs
         {
+            if caret {
+                caret_at = Some(x);
+            }
             if let Some(atom) = atom {
                 boxes.push(context.settle(atom.loose, x, baseline - atom.ascent));
             } else if !text.is_empty() {
@@ -201,7 +212,7 @@ impl<'a> Lines<'a> {
                     decoration: span.style.decoration,
                     background: span.background,
                     visible: span.style.visible && !span.style.transparent,
-                    link: span.link,
+                    target: span.target,
                 });
             }
             x += width;
@@ -215,6 +226,7 @@ impl<'a> Lines<'a> {
             },
             runs: out,
             boxes,
+            caret: caret_at,
         });
         self.y += ascent + descent;
         self.used = 0.0;
@@ -303,6 +315,11 @@ pub(crate) fn layout<'t>(
     // Whether the next collapsible space would follow another, or start a line.
     let mut collapsing = true;
     let mut at_word_start = true;
+    // A caret has no style of its own; it borrows from the text around it.
+    let caret_span = items.iter().find_map(|item| match item {
+        InlineItem::Text(_, span) => Some(span),
+        _ => None,
+    });
 
     for item in items {
         match item {
@@ -316,7 +333,20 @@ pub(crate) fn layout<'t>(
                 span,
                 width: *gap,
                 atom: None,
+                caret: false,
             }),
+            InlineItem::Caret => {
+                // It takes its place in a word without splitting it.
+                if let Some(span) = caret_span {
+                    lines.word.push(Piece {
+                        text: String::new(),
+                        span,
+                        width: 0.0,
+                        atom: None,
+                        caret: true,
+                    });
+                }
+            }
             // Measured apart, in `widths`.
             InlineItem::Float(_) if context.measuring => {}
             InlineItem::Float(node) => {
@@ -361,6 +391,7 @@ pub(crate) fn layout<'t>(
                     span,
                     width,
                     atom,
+                    caret: false,
                 });
                 lines.end_word(context);
             }

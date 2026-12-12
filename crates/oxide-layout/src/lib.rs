@@ -8,6 +8,7 @@
 
 mod block;
 mod boxes;
+mod control;
 mod flex;
 mod floats;
 mod inline;
@@ -18,7 +19,7 @@ mod table;
 
 use std::{collections::HashMap, sync::Arc};
 
-use oxide_dom::{Document, NodeId};
+use oxide_dom::{Document, NodeId, forms::FormState};
 use oxide_style::{Color, ComputedStyle, Decoration, FontFamily, StyleTree};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -84,7 +85,7 @@ pub struct TextRun {
     pub background: Color,
     pub visible: bool,
     /// The enclosing `<a href>`.
-    pub link: Option<NodeId>,
+    pub target: Option<NodeId>,
 }
 
 #[derive(Debug)]
@@ -93,6 +94,8 @@ pub struct Line {
     pub runs: Vec<TextRun>,
     /// `inline-block` boxes placed in the line.
     pub boxes: Vec<BoxFragment>,
+    /// Where the text caret is, if it is on this line.
+    pub caret: Option<f32>,
 }
 
 /// The natural width and height of each image that has loaded.
@@ -102,9 +105,11 @@ pub type ImageSizes = HashMap<NodeId, (f32, f32)>;
 pub enum Content {
     Boxes(Vec<BoxFragment>),
     Lines(Vec<Line>),
-    /// The box is filled by an image.
+    /// The box is filled by an image, or drawn as a checkbox or radio button.
     Replaced,
 }
+
+pub use control::Control;
 
 /// A laid-out box.
 #[derive(Debug)]
@@ -116,6 +121,8 @@ pub struct BoxFragment {
     pub style: Arc<ComputedStyle>,
     pub marker: Option<TextRun>,
     pub content: Content,
+    /// Set for form controls.
+    pub control: Option<Control>,
     /// Floats taken out of this box's content.
     pub floats: Vec<BoxFragment>,
     /// Absolutely and fixed positioned boxes placed against this one.
@@ -147,6 +154,9 @@ impl BoxFragment {
                 for line in lines {
                     line.rect.x += dx;
                     line.rect.y += dy;
+                    if let Some(caret) = &mut line.caret {
+                        *caret += dx;
+                    }
                     for run in &mut line.runs {
                         run.x += dx;
                         run.baseline += dy;
@@ -177,10 +187,11 @@ pub fn layout(
     styles: &StyleTree,
     viewport: (f32, f32),
     images: &ImageSizes,
+    forms: &FormState,
     measurer: &mut dyn TextMeasurer,
 ) -> Layout {
     let mut anchors = Vec::new();
-    let tree = boxes::build(doc, styles, images);
+    let tree = boxes::build(doc, styles, images, forms);
     let root = tree.as_ref().map(|tree| {
         let viewport = (viewport.0.max(1.0), viewport.1.max(1.0));
         block::Context::new(measurer, &mut anchors, viewport).root(tree)

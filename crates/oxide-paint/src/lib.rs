@@ -5,12 +5,19 @@ mod frames;
 
 use std::{collections::HashMap, sync::Arc};
 
-use oxide_dom::{Document, NodeId};
-use oxide_layout::{BoxFragment, Content, Font, Layout, Rect, TextRun};
+use oxide_dom::{
+    Document, NodeId,
+    forms::{ControlKind, control_kind, labelled_control},
+};
+use oxide_layout::{BoxFragment, Content, Control, Font, Layout, Line, Rect, TextRun};
 use oxide_style::{Color, Edges, Position, StyleTree};
 
 pub use bitmap::{Bitmap, Images};
 pub use frames::{Frame, FrameKind, Hit, Placement, ScrollOffsets, intersect};
+
+/// The color of focus rings and ticked controls.
+const ACCENT: Color = Color::rgb(0, 95, 204);
+const CONTROL_EDGE: Color = Color::rgb(118, 118, 118);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum DisplayItem {
@@ -194,7 +201,8 @@ impl<'a> Painter<'a> {
     /// The frame that the content of a box is painted in.
     fn content_frame(&mut self, fragment: &BoxFragment, frame: Option<usize>) -> Option<usize> {
         let style = &fragment.style;
-        if !style.clips() || self.viewport_elements.contains(&fragment.node) {
+        let clips = style.clips() || fragment.control.is_some_and(|c| c.clips());
+        if !clips || self.viewport_elements.contains(&fragment.node) {
             return frame;
         }
         let key = std::ptr::from_ref(fragment);
@@ -338,28 +346,37 @@ impl<'a> Painter<'a> {
             self.rect(fragment.rect, style.background, style.border_radius);
         }
         self.border(fragment);
-        // A link that is a box is clickable all over. A positioned box with a
+        if fragment.control.is_some_and(|c| c.focused) {
+            self.focus_ring(fragment.rect, style.border_radius);
+        }
+        // A link or control that is a box is clickable all over. A positioned box with a
         // background hides what is under it from clicks.
-        let own_link = fragment.node.filter(|&n| self.is_link(n));
-        if own_link.is_some() || (positioned(fragment) && style.background.a > 0) {
+        let own_target = fragment.node.filter(|&n| self.is_target(n));
+        if own_target.is_some() || (positioned(fragment) && style.background.a > 0) {
             self.list.hits.push(Hit {
                 rect: fragment.rect,
                 frame,
-                link: self.enclosing_link(fragment.node),
+                target: self.enclosing_target(fragment.node),
             });
         }
     }
 
-    fn is_link(&self, node: NodeId) -> bool {
-        self.doc
-            .element(node)
-            .is_some_and(|e| e.name == "a" && e.attr("href").is_some())
+    /// Whether clicking the element does something.
+    fn is_target(&self, node: NodeId) -> bool {
+        let Some(element) = self.doc.element(node) else {
+            return false;
+        };
+        match element.name.as_str() {
+            "a" => element.attr("href").is_some(),
+            "label" => labelled_control(self.doc, node).is_some(),
+            _ => control_kind(self.doc, node).is_some(),
+        }
     }
 
-    fn enclosing_link(&self, node: Option<NodeId>) -> Option<NodeId> {
+    fn enclosing_target(&self, node: Option<NodeId>) -> Option<NodeId> {
         let mut node = node;
         while let Some(current) = node {
-            if self.is_link(current) {
+            if self.is_target(current) {
                 return Some(current);
             }
             node = self.doc.parent(current);
@@ -416,7 +433,10 @@ impl<'a> Painter<'a> {
         }
         let inner = self.content_frame(fragment, frame);
         match &fragment.content {
-            Content::Replaced => self.image(fragment, inner),
+            Content::Replaced => match fragment.control {
+                Some(control) => self.check(fragment, control, inner),
+                None => self.image(fragment, inner),
+            },
             Content::Boxes(children) => {
                 for child in children {
                     if !positioned(child) && !child.style.transparent {
@@ -433,11 +453,11 @@ impl<'a> Painter<'a> {
                         self.rect(text_box(run), run.background, 0.0);
                     }
                     for run in &line.runs {
-                        if let Some(link) = run.link.filter(|_| run.visible) {
+                        if let Some(target) = run.target.filter(|_| run.visible) {
                             self.list.hits.push(Hit {
                                 rect: text_box(run),
                                 frame: inner,
-                                link: Some(link),
+                                target: Some(target),
                             });
                         }
                         self.run(run);
@@ -445,8 +465,18 @@ impl<'a> Painter<'a> {
                     for atomic in &line.boxes {
                         self.whole(atomic, inner);
                     }
+                    if let Some(x) = line.caret.filter(|_| fragment.style.visible) {
+                        self.caret(x, line, fragment.style.color);
+                    }
                 }
             }
+        }
+        if fragment
+            .control
+            .is_some_and(|c| c.kind == ControlKind::Select)
+            && fragment.style.visible
+        {
+            self.arrow(fragment, frame);
         }
         if let Some(made) = inner.filter(|_| inner != frame)
             && matches!(self.list.frames[made].kind, FrameKind::Scroll { .. })
@@ -454,6 +484,100 @@ impl<'a> Painter<'a> {
             self.switch(frame);
             self.list.items.push(DisplayItem::ScrollIndicator(made));
         }
+    }
+
+    fn focus_ring(&mut self, rect: Rect, radius: f32) {
+        let widths = Edges {
+            top: 2.0,
+            right: 2.0,
+            bottom: 2.0,
+            left: 2.0,
+        };
+        let colors = Edges {
+            top: ACCENT,
+            right: ACCENT,
+            bottom: ACCENT,
+            left: ACCENT,
+        };
+        self.list.items.push(DisplayItem::Border {
+            rect: inset(rect, -2.0),
+            widths,
+            colors,
+            radius: radius + 2.0,
+        });
+    }
+
+    fn caret(&mut self, x: f32, line: &Line, color: Color) {
+        let rect = Rect {
+            x,
+            y: line.rect.y + 1.0,
+            width: 1.0,
+            height: (line.rect.height - 2.0).max(1.0),
+        };
+        self.rect(rect, color, 0.0);
+    }
+
+    /// A checkbox or radio button.
+    fn check(&mut self, fragment: &BoxFragment, control: Control, frame: Option<usize>) {
+        if !fragment.style.visible {
+            return;
+        }
+        self.switch(frame);
+        let rect = fragment.rect;
+        let radio = control.kind == ControlKind::Radio;
+        let round = |r: Rect, corner: f32| if radio { r.width / 2.0 } else { corner };
+        let fill = if control.disabled {
+            Color::rgb(176, 176, 176)
+        } else {
+            ACCENT
+        };
+        if !control.checked {
+            let edge = if control.disabled { fill } else { CONTROL_EDGE };
+            self.rect(rect, edge, round(rect, 2.0));
+            let inner = inset(rect, 1.0);
+            self.rect(inner, Color::WHITE, round(inner, 1.0));
+            return;
+        }
+        self.rect(rect, fill, round(rect, 2.0));
+        if radio {
+            let ring = inset(rect, 2.0);
+            self.rect(ring, Color::WHITE, ring.width / 2.0);
+            let dot = inset(rect, 3.5);
+            self.rect(dot, fill, dot.width / 2.0);
+        } else {
+            self.list.items.push(DisplayItem::Text {
+                x: rect.x + rect.width * 0.12,
+                baseline: rect.y + rect.height * 0.82,
+                width: rect.width * 0.8,
+                text: "✓".to_owned(),
+                font: Font {
+                    size: rect.height * 0.85,
+                    weight: 700,
+                    italic: false,
+                    family: fragment.style.font_family,
+                },
+                color: Color::WHITE,
+            });
+        }
+    }
+
+    /// The mark that says a box drops down.
+    fn arrow(&mut self, fragment: &BoxFragment, frame: Option<usize>) {
+        let style = &fragment.style;
+        self.switch(frame);
+        self.list.items.push(DisplayItem::Text {
+            x: fragment.rect.right() - 14.0,
+            baseline: fragment.rect.y + fragment.rect.height / 2.0 + style.font_size * 0.3,
+            width: 10.0,
+            text: "▾".to_owned(),
+            font: Font {
+                size: style.font_size,
+                weight: 400,
+                italic: false,
+                family: style.font_family,
+            },
+            color: style.color,
+        });
     }
 
     fn image(&mut self, fragment: &BoxFragment, frame: Option<usize>) {
@@ -534,6 +658,15 @@ impl<'a> Painter<'a> {
         if run.decoration.line_through {
             line(run.baseline - run.font.size * 0.28);
         }
+    }
+}
+
+fn inset(rect: Rect, by: f32) -> Rect {
+    Rect {
+        x: rect.x + by,
+        y: rect.y + by,
+        width: (rect.width - 2.0 * by).max(0.0),
+        height: (rect.height - 2.0 * by).max(0.0),
     }
 }
 

@@ -5,10 +5,12 @@ The engine has no dependency on windows, GPUs or the application.
 ```rust
 let engine = oxide_engine::Engine::new();
 // Blocking: run on a worker thread.
-let page = engine.load(&Request { url, from: None })?;
+let mut page = engine.load(&Request { url, from: None, form: None })?;
 // CPU work: repeat when the viewport changes. `fonts` implements TextMeasurer.
 let rendered = page.render(&media, &mut fonts);
-// rendered.display (draw list), rendered.link_at(..), rendered.anchors
+// rendered.display (draw list), rendered.target_at(..), rendered.anchors
+// Forms: page.click(..), page.type_text(..), page.key(..) return an Effect,
+// such as Redraw (render again) or Submit (load what it names).
 ```
 
 This is an early interface and will change. There is no incremental
@@ -28,6 +30,8 @@ invalidation: any viewport change restyles and lays out the whole document.
 
 ## Choices worth knowing
 
+- What the user types and ticks is kept apart from the document, which holds
+  only the markup's defaults.
 - Text is measured and shaped by the same code, so layout and drawing agree.
   Baselines assume an ascent of 0.8 em rather than reading font metrics.
 - The display list is in CSS painting order. The GPU draws it in batches, each

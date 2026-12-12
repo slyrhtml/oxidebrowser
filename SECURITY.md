@@ -23,7 +23,11 @@ never reach privileged browser capabilities.
 - A test blocks known engine and webview crates.
 - TLS through `rustls`, with certificates checked by the operating system.
 - Web pages cannot open or load local files; HTTPS pages cannot load HTTP
-  stylesheets or images.
+  stylesheets or images, or send a form over HTTP.
+- A posted form is sent once: never again on reload or history movement, and
+  not to the target of a redirect that asks for it to be resent.
+- Passwords are masked on screen. They stay in ordinary memory, and nothing is
+  saved.
 - Limits on resource size, nesting depth, attributes, selector length, `var()`
   expansion, queued loads, and image count, dimensions and memory. No scripts
   run.

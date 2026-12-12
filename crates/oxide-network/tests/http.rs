@@ -8,6 +8,28 @@ use std::{
 
 use oxide_network::{Client, FetchError, MAX_BYTES, Purpose, Url};
 
+/// The headers of a request and as much body as they promise.
+fn read_request(stream: &mut impl Read) -> String {
+    let mut received = Vec::new();
+    let mut buffer = [0; 2048];
+    loop {
+        let n = stream.read(&mut buffer).unwrap_or(0);
+        received.extend_from_slice(&buffer[..n]);
+        let text = String::from_utf8_lossy(&received).into_owned();
+        let complete = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+            let length = head.lines().find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())?
+            });
+            body.len() >= length.unwrap_or(0)
+        });
+        if complete || n == 0 {
+            return text;
+        }
+    }
+}
+
 /// Answers each connection with the response chosen for its request path.
 fn serve() -> Url {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -15,9 +37,7 @@ fn serve() -> Url {
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
-            let mut request = [0; 2048];
-            let n = stream.read(&mut request).unwrap_or(0);
-            let request = String::from_utf8_lossy(&request[..n]).into_owned();
+            let request = read_request(&mut stream);
             let path = request.split_whitespace().nth(1).unwrap_or("/");
             let response = |status: &str, headers: &str, body: &str| {
                 format!(
@@ -33,6 +53,10 @@ fn serve() -> Url {
                     "<p>hi",
                 ),
                 "/moved" => response("302 Found", "Location: /page\r\n", ""),
+                // Says what was received.
+                "/echo" => response("200 OK", "Content-Type: text/plain\r\n", &request),
+                "/post-moved" => response("303 See Other", "Location: /echo\r\n", ""),
+                "/post-again" => response("307 Temporary Redirect", "Location: /echo\r\n", ""),
                 "/to-file" => response("302 Found", "Location: file:///etc/passwd\r\n", ""),
                 "/huge" => format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -74,4 +98,42 @@ fn responses_redirects_and_limits() {
     }
 
     assert!(matches!(get("huge"), Err(FetchError::TooLarge)));
+}
+
+#[test]
+fn forms_are_posted_once() {
+    let base = serve();
+    let client = Client::new();
+    let from = base.clone();
+    let post = |path: &str| {
+        client.post_form(
+            &base.join(path).unwrap(),
+            Purpose::FormSubmission { from: &from },
+            b"a=1&b=two+words",
+        )
+    };
+    let text = |body: Vec<u8>| String::from_utf8(body).unwrap().to_ascii_lowercase();
+
+    let echoed = text(post("echo").unwrap().body);
+    assert!(echoed.starts_with("post /echo "), "{echoed}");
+    assert!(echoed.contains("content-type: application/x-www-form-urlencoded"));
+    assert!(echoed.ends_with("a=1&b=two+words"), "{echoed}");
+
+    // After "see other" the next page is asked for without the values.
+    let followed = text(post("post-moved").unwrap().body);
+    assert!(followed.starts_with("get /echo "), "{followed}");
+    assert!(!followed.contains("two+words"));
+
+    // A redirect that would send them again is not followed.
+    if let Ok(response) = post("post-again") {
+        assert_eq!(response.url.path(), "/post-again");
+    }
+}
+
+#[test]
+fn a_secure_page_cannot_post_to_an_insecure_one() {
+    let from = Url::parse("https://example.com/").unwrap();
+    let to = Url::parse("http://example.com/login").unwrap();
+    let sent = Client::new().post_form(&to, Purpose::FormSubmission { from: &from }, b"p=1");
+    assert!(matches!(sent, Err(FetchError::Blocked(_))));
 }

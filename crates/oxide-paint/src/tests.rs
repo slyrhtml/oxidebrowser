@@ -23,6 +23,7 @@ fn run(css: &str, html: &str) -> (Document, DisplayList) {
         &styles,
         (400.0, 300.0),
         &Default::default(),
+        &Default::default(),
         &mut Fixed,
     );
     let list = paint(&doc, &styles, &layout, &Images::new());
@@ -85,8 +86,8 @@ fn overflow_clips_drawing_clicks_and_page_height() {
     );
     assert_eq!(list.height, 20.0);
     let placements = list.placements([0.0, 0.0], [400.0, 300.0], &ScrollOffsets::new());
-    assert!(list.link_at([2.0, 5.0], &placements).is_some());
-    assert_eq!(list.link_at([2.0, 35.0], &placements), None);
+    assert!(list.target_at([2.0, 5.0], &placements).is_some());
+    assert_eq!(list.target_at([2.0, 35.0], &placements), None);
     assert_eq!(
         list.scroller_at([2.0, 5.0], [0.0, 1.0], &placements, &ScrollOffsets::new()),
         None
@@ -116,7 +117,7 @@ fn scroll_boxes_move_their_content() {
     offsets.insert(node, [0.0, 30.0]);
     let placements = list.placements([0.0, 0.0], [400.0, 300.0], &offsets);
     assert_eq!(
-        list.link_at([2.0, 5.0], &placements),
+        list.target_at([2.0, 5.0], &placements),
         doc.element_by_id("second")
     );
 }
@@ -133,14 +134,14 @@ fn fixed_boxes_stay_put_and_cover_links() {
     let offsets = ScrollOffsets::new();
     let at_top = list.placements([0.0, 0.0], [400.0, 300.0], &offsets);
     assert_eq!(
-        list.link_at([2.0, 5.0], &at_top),
+        list.target_at([2.0, 5.0], &at_top),
         None,
         "covered by the bar"
     );
     // Scrolled down, the bar has moved with the viewport and the link has not.
     let scrolled = list.placements([0.0, 100.0], [400.0, 300.0], &offsets);
     assert_eq!(
-        list.link_at([2.0, 5.0], &scrolled),
+        list.target_at([2.0, 5.0], &scrolled),
         doc.elements_by_tag("a").next()
     );
 }

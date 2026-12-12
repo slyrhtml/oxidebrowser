@@ -20,7 +20,7 @@ center > table { margin-left: auto; margin-right: auto }
 
 head, meta, title, link, style, script, template, noframes, datalist, base,
 [hidden], input[type=hidden], dialog:not([open]), svg, canvas, video, audio,
-iframe, object, embed, map, area, select, param, source, track, colgroup, col {
+iframe, object, embed, map, area, param, source, track, colgroup, col {
   display: none
 }
 
@@ -48,7 +48,6 @@ b, strong { font-weight: bold }
 i, em, cite, var, dfn, address { font-style: italic }
 code, kbd, samp, tt, pre, listing, xmp, plaintext { font-family: monospace }
 pre, listing, xmp, plaintext { white-space: pre; margin: 1em 0 }
-textarea { white-space: pre-wrap; font-family: monospace }
 nobr { white-space: nowrap }
 th, caption, center { text-align: center }
 th { font-weight: bold }
@@ -61,8 +60,28 @@ small, sub, sup { font-size: smaller }
 big { font-size: larger }
 mark { background-color: #ffff00; color: #000000 }
 hr { border-top: 1px solid #808080; margin: 0.5em auto }
-button {
-  display: inline-block;
-  border: 1px solid #767676; background-color: #efefef; color: #000000;
+input, textarea, select, button {
+  display: inline-block; box-sizing: border-box;
+  font-size: 13.333px; font-family: sans-serif; font-weight: normal;
+  font-style: normal; line-height: normal; text-transform: none;
+  border: 1px solid #767676; border-radius: 2px;
+  background-color: #ffffff; color: #000000
+}
+input, select { white-space: pre; text-align: left; padding: 1px 2px }
+input { box-sizing: content-box }
+textarea {
+  white-space: pre-wrap; font-family: monospace; text-align: left; padding: 2px
+}
+select { padding: 1px 20px 1px 4px }
+button, input[type=submit], input[type=reset], input[type=button],
+input[type=image] {
+  box-sizing: border-box; background-color: #efefef; border-radius: 3px;
   padding: 1px 6px; text-align: center
+}
+input[type=checkbox], input[type=radio] {
+  box-sizing: content-box; border: 0; padding: 0; margin: 3px 4px 0;
+  background-color: transparent
+}
+input[disabled], textarea[disabled], select[disabled], button[disabled] {
+  color: #808080; background-color: #f4f4f4
 }

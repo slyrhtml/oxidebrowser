@@ -101,6 +101,48 @@ impl Harness {
         )
     }
 
+    fn text(&mut self, text: &str) {
+        self.frame(vec![Event::Text(text.to_owned())]);
+        self.settle();
+    }
+
+    fn page(&self) -> &oxide_engine::Page {
+        let tab = self.ui.browser.tabs.active().id;
+        let state = self.ui.pages.state(tab).unwrap();
+        state.page.as_deref().expect("a page")
+    }
+
+    fn field(&self, id: &str) -> String {
+        let page = self.page();
+        page.value(page.document().element_by_id(id).unwrap())
+    }
+
+    /// Where on screen the control with this id is. Radio buttons are found by
+    /// their value.
+    fn control(&self, id: &str) -> Pos2 {
+        let tab = self.ui.browser.tabs.active().id;
+        let state = self.ui.pages.state(tab).unwrap();
+        let document = self.page().document();
+        let node = document
+            .element_by_id(id)
+            .or_else(|| {
+                document
+                    .elements_by_tag("input")
+                    .find(|&n| document.element(n).unwrap().attr("value") == Some(id))
+            })
+            .expect("the control");
+        let rect = state
+            .rendered()
+            .expect("a layout")
+            .control_rect(node)
+            .expect("on screen");
+        let view = self.ui.view.expect("a page view");
+        Pos2::new(
+            view.origin[0] + rect.x + rect.width / 2.0 - state.scroll[0],
+            view.origin[1] + rect.y + rect.height / 2.0 - state.scroll[1],
+        )
+    }
+
     fn click(&mut self, pos: Pos2) {
         let button = |pressed| Event::PointerButton {
             pos,
@@ -227,4 +269,46 @@ fn a_missing_file_shows_an_error() {
     let state = harness.ui.pages.state(tab).unwrap();
     assert!(state.page.is_none());
     assert!(state.error.as_deref().is_some_and(|e| e.contains("file")));
+}
+
+#[test]
+fn a_form_can_be_filled_in_and_sent_with_the_pointer_and_keyboard() {
+    let mut harness = Harness::open("forms.html");
+    let search = harness.control("q");
+    harness.click(search);
+    harness.text("rust browser");
+    let oldest = harness.control("old");
+    harness.click(oldest);
+
+    // Picking from the list that a select drops down.
+    let kind = harness.control("kind");
+    harness.click(kind);
+    // The first entry sits just below the select.
+    harness.click(kind + Vec2::new(0.0, 25.0));
+
+    let search = harness.control("q");
+    harness.click(search);
+    harness.key(Key::Enter, Modifiers::NONE);
+    let url = harness.url();
+    assert!(url.contains("second.html?q=rust+browser&"), "{url}");
+    assert!(url.contains("order=old"), "{url}");
+    assert!(url.contains("kind=all"), "{url}");
+    assert!(url.contains("source=fixture"), "{url}");
+}
+
+#[test]
+fn keys_go_to_the_focused_field_until_it_loses_focus() {
+    let mut harness = Harness::open("forms.html");
+    let search = harness.control("q");
+    harness.click(search);
+    harness.text("ab");
+    harness.key(Key::Backspace, Modifiers::NONE);
+    assert_eq!(harness.field("q"), "a");
+    // Tab moves on to the next control, here the submit button.
+    harness.key(Key::Tab, Modifiers::NONE);
+    harness.text("zz");
+    assert_eq!(harness.field("q"), "a");
+    harness.key(Key::Escape, Modifiers::NONE);
+    harness.text("zz");
+    assert_eq!(harness.field("q"), "a");
 }

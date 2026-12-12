@@ -566,6 +566,7 @@ fn part(
         marker: None,
         content: Content::Boxes(children),
         floats: Vec::new(),
+        control: None,
         positioned: Vec::new(),
     }
 }

@@ -8,8 +8,9 @@ Status words: **implemented**, **partial**, **planned**, **unsupported**.
 | Character encodings | implemented via `encoding_rs`: BOM, HTTP charset, `<meta>` prescan |
 | HTML parsing | partial, see below |
 | CSS parsing and cascade | partial, see below |
-| Layout | partial: block flow, inline text, lists, floats, flexbox, tables, images, positioning, overflow; see below |
+| Layout | partial: block flow, inline text, lists, floats, flexbox, tables, images, form controls, positioning, overflow; see below |
 | Networking | partial: HTTP/1.1, HTTPS, `file:`, `data:`; no cookies or cache |
+| Forms | partial, see below |
 | JavaScript | unsupported |
 | Web APIs | unsupported |
 | Media, DRM | unsupported |
@@ -84,14 +85,32 @@ Images: PNG, JPEG, the first frame of GIF, and WebP, with intrinsic sizing,
 aspect ratio and size limits. They load after the page is shown, at most 200 per
 page and 256 MiB of pixels, and are scaled down past 4096 pixels. SVG, AVIF,
 background images, `object-fit`, masks and `<picture>` sources are not
-supported; an image that cannot be shown shows its `alt` text. Inputs show
-their value in brackets. Rounded
+supported; an image that cannot be shown shows its `alt` text. Rounded
 borders use one width and color. Dashed and dotted borders draw solid. There is
 no justification, bidirectional paragraph layout, or selection and copy.
 
+## Forms
+
+Controls: text-like inputs (including password), `textarea`, checkbox, radio,
+`select`, and submit, reset and plain buttons. Labels, `disabled`, `readonly`,
+`maxlength`, `placeholder` and the `form` attribute work. Forms are sent
+URL-encoded by GET or POST, by a button or by Enter.
+
+Missing:
+
+- Validation (`required`, `pattern` and the rest is not checked).
+- Selection, copying out of a field, undo, and placing the caret with the mouse:
+  a click puts it at the end, and the arrow keys move it.
+- Input methods for composing text, such as for Chinese or Japanese.
+- File, color and range inputs, multipart uploads, `select multiple` and
+  `autofocus`.
+- Keeping what was typed when going back or reloading. A posted form is not sent
+  again; going back or reloading fetches its address with GET.
+- Buttons that only a script would act on say so.
+
 ## Networking
 
-GET only. Redirects, gzip, 30 second timeout, 10 MiB per resource, 32
+GET, and POST for forms. Redirects, gzip, 30 second timeout, 10 MiB per resource, 32
 stylesheets per page. Web pages cannot link to or load `file:` URLs, and HTTPS
-pages cannot load HTTP stylesheets. No cookies, caching, HTTP/2, HTTP/3, CORS
+pages cannot load HTTP stylesheets or images, or send forms to HTTP. No cookies, caching, HTTP/2, HTTP/3, CORS
 or CSP.

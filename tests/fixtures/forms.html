@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<title>Oxide forms test</title>
+<style>
+  body { font-family: sans-serif; margin: 24px; max-width: 520px }
+  p { margin: 12px 0 }
+  .wide { width: 100%; box-sizing: border-box }
+</style>
+<h1>Forms</h1>
+<form action="second.html" method="get">
+  <p><label for="q">Search</label> <input id="q" name="q" placeholder="words to look for">
+     <input type="submit" value="Go"></p>
+  <p><label>Password <input type="password" name="secret" value="hunter2"></label></p>
+  <p><label><input type="checkbox" name="exact" checked> Exact words</label></p>
+  <p><label><input type="radio" name="order" value="new" checked> Newest</label>
+     <label><input type="radio" name="order" value="old"> Oldest</label></p>
+  <p><label for="kind">Kind</label>
+     <select id="kind" name="kind">
+       <option value="all">Everything</option>
+       <option value="img">Images</option>
+       <option value="doc" selected>Documents</option>
+     </select></p>
+  <p><textarea class="wide" name="notes" rows="3" placeholder="Notes"></textarea></p>
+  <p><input type="hidden" name="source" value="fixture">
+     <input type="text" value="read only" readonly size="10">
+     <input type="text" value="disabled" disabled size="10">
+     <button type="reset">Reset</button>
+     <button type="button">Needs a script</button></p>
+</form>

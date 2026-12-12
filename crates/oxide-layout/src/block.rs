@@ -8,7 +8,7 @@ use oxide_style::{Clear, ComputedStyle, Edges, Float, Length, Position};
 use crate::{
     BoxFragment, Content, Font, Rect, TextMeasurer, TextRun,
     boxes::{BoxContent, LayoutBox},
-    flex,
+    control, flex,
     floats::Floats,
     inline,
     positioned::Deferred,
@@ -200,6 +200,8 @@ impl<'a, 't> Context<'a, 't> {
         // A table is as wide as its columns ask.
         let columns = (forced.width.is_none() && style.display.is_table())
             .then(|| self.table_width(node, containing.width));
+        // A text field has a size of its own too, but does not keep proportion.
+        let field = node.control.and_then(|c| c.size);
         // An image brings its own size, in proportion unless both are set.
         let image = match node.content {
             BoxContent::Replaced(natural) => Some(replaced_size(
@@ -225,11 +227,13 @@ impl<'a, 't> Context<'a, 't> {
             width = min;
             constrained = true;
         }
-        constrained |= columns.is_some() || image.is_some();
+        let own = field.filter(|_| style.width.is_none()).map(|size| size.0);
+        constrained |= columns.is_some() || image.is_some() || field.is_some();
         let width = forced
             .width
             .or(columns)
             .or(image.map(|size| size.0))
+            .or(own)
             .unwrap_or(width)
             .max(0.0);
         // Auto margins share the space a constrained box leaves over.
@@ -260,7 +264,8 @@ impl<'a, 't> Context<'a, 't> {
         let declared_height = forced
             .height
             .or(image.map(|size| size.1))
-            .or_else(|| definite(style.height));
+            .or_else(|| definite(style.height))
+            .or(field.map(|size| size.1));
         let inner = Containing {
             width,
             height: declared_height.map(limit),
@@ -382,6 +387,19 @@ impl<'a, 't> Context<'a, 't> {
             None => content_height,
         };
         let height = limit(declared_height.unwrap_or(content_height));
+        let content = match (content, node.control) {
+            (Content::Lines(mut lines), Some(control)) => {
+                let area = Rect {
+                    x: content_x,
+                    y: content_y,
+                    width,
+                    height,
+                };
+                control::place(&mut lines, control, area, content_height);
+                Content::Lines(lines)
+            }
+            (content, _) => content,
+        };
         let rect = Rect {
             x: border_x,
             y,
@@ -429,7 +447,7 @@ impl<'a, 't> Context<'a, 't> {
                 decoration: Default::default(),
                 background: oxide_style::Color::TRANSPARENT,
                 visible: style.visible,
-                link: None,
+                target: None,
             }
         });
 
@@ -439,6 +457,7 @@ impl<'a, 't> Context<'a, 't> {
             style: style.clone(),
             marker,
             content,
+            control: node.control,
             floats: floated,
             positioned,
         }

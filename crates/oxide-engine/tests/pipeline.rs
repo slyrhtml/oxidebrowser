@@ -26,6 +26,7 @@ fn load(name: &str) -> oxide_engine::Page {
         .load(&Request {
             url: fixture(name).into(),
             from: None,
+            form: None,
         })
         .unwrap()
 }
@@ -81,6 +82,7 @@ fn web_links_to_local_files_are_blocked() {
     let request = Request {
         url: fixture("index.html").into(),
         from: Some(Url::parse("https://example.com/").unwrap()),
+        form: None,
     };
     let error = Engine::new().load(&request).map(|p| p.title).unwrap_err();
     assert!(error.to_string().contains("local files"), "{error}");

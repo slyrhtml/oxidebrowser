@@ -8,6 +8,8 @@
 //!
 //! A `NodeId` is only meaningful for the document that created it.
 
+pub mod forms;
+
 /// Handle to a node inside one [`Document`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeId(u32);

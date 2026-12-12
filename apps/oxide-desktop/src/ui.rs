@@ -1,6 +1,9 @@
 //! One frame of the whole interface, shared by the window and screenshot mode.
 
-use egui::{Align2, Color32, CursorIcon, FontId, Id, Key, Pos2, Rect, Sense, Vec2};
+mod forms;
+
+use egui::{Align2, Color32, CursorIcon, FontId, Id, Key, PointerButton, Pos2, Rect, Sense, Vec2};
+use oxide_engine::{ControlKind, Effect, Target};
 use oxide_gpu::PageView;
 
 use crate::{
@@ -9,7 +12,7 @@ use crate::{
     gpu::PageLayer,
     loader::Waker,
     pages::Pages,
-    tabs::NEW_TAB_URL,
+    tabs::{NEW_TAB_URL, TabId},
     theme,
 };
 
@@ -23,6 +26,10 @@ pub struct Ui {
     pub pages: Pages,
     /// Where the last frame wants the page drawn.
     view: Option<PageView>,
+    /// The open list of a select.
+    menu: Option<forms::Menu>,
+    /// Scroll to the focused control on the next frame.
+    reveal: bool,
 }
 
 impl Ui {
@@ -32,6 +39,8 @@ impl Ui {
             chrome: Chrome::default(),
             pages: Pages::new(wake),
             view: None,
+            menu: None,
+            reveal: false,
         }
     }
 
@@ -50,6 +59,9 @@ impl Ui {
                 for action in actions {
                     let reload = action == Action::Reload;
                     self.browser.apply(action);
+                    if let Some(request) = self.browser.submitted.take() {
+                        self.pages.submit(self.browser.tabs.active().id, request);
+                    }
                     if reload {
                         let tab = self.browser.tabs.active();
                         self.pages.reload(tab.id, tab.source());
@@ -99,12 +111,68 @@ impl Ui {
             return;
         }
         let response = ui.interact(rect, Id::new("page"), Sense::click());
+        // Forms take their keys before the page scrolls with what is left.
+        self.form_keys(ui, &response, rect, actions);
+        self.pages
+            .layout(tab, size, self.browser.settings.reduced_motion);
+        self.reveal_focus(tab, size);
         self.scroll_input(ui, &response, rect, size, zoom);
 
         let Some(state) = self.pages.state(tab) else {
             return;
         };
         let Some(rendered) = state.rendered() else {
+            return;
+        };
+        let (scroll, offsets) = (state.scroll, &state.offsets);
+        let target = response.hover_pos().and_then(|pos| {
+            let point = [(pos.x - rect.min.x) / zoom, (pos.y - rect.min.y) / zoom];
+            rendered.target_at(point, scroll, size, offsets)
+        });
+        // A click made with the keyboard is not one on whatever the pointer
+        // happens to rest over.
+        let clicked = response.clicked_by(PointerButton::Primary);
+        let mut hovered = None;
+        let mut control = None;
+        match target {
+            Some(Target::Link(url)) => {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                let new_tab =
+                    response.middle_clicked() || (clicked && ui.input(|i| i.modifiers.command));
+                if new_tab || clicked {
+                    actions.push(Action::FollowLink {
+                        url: url.clone(),
+                        new_tab,
+                    });
+                }
+                hovered = Some(url.clone());
+            }
+            Some(Target::Control(node)) => {
+                let kind = state.page.as_ref().and_then(|p| p.kind_of(node));
+                if kind.is_some_and(ControlKind::is_text) {
+                    ui.ctx().set_cursor_icon(CursorIcon::Text);
+                }
+                control = Some(node);
+            }
+            None => {}
+        }
+        if clicked && self.menu.is_none() {
+            let effect = self
+                .pages
+                .state_mut(tab)
+                .and_then(|s| s.page.as_mut())
+                .map_or(Effect::None, |page| match control {
+                    Some(node) => page.click(node),
+                    None => page.blur(),
+                });
+            self.effect(tab, effect, rect, actions);
+        }
+        self.menu(ui, rect, actions);
+
+        // Show what input changed in this frame rather than the next.
+        self.pages
+            .layout(tab, size, self.browser.settings.reduced_motion);
+        let Some(state) = self.pages.state(tab) else {
             return;
         };
         let scale = ui.ctx().pixels_per_point();
@@ -116,22 +184,8 @@ impl Ui {
         });
 
         let colors = theme::palette(ui.ctx().theme());
-        let hovered = response.hover_pos().and_then(|pos| {
-            let point = [(pos.x - rect.min.x) / zoom, (pos.y - rect.min.y) / zoom];
-            rendered.link_at(point, state.scroll, size, &state.offsets)
-        });
-        if let Some(url) = hovered {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            let new_tab = response.middle_clicked()
-                || (response.clicked() && ui.input(|i| i.modifiers.command));
-            if new_tab || response.clicked() {
-                actions.push(Action::FollowLink {
-                    url: url.clone(),
-                    new_tab,
-                });
-            }
-        }
         let status = hovered
+            .as_ref()
             .map(|url| url.as_str())
             .or(self.browser.notice.as_deref())
             .or(loading.then_some("Loading…"))
@@ -144,6 +198,35 @@ impl Ui {
             });
         if let Some(status) = status {
             bubble(ui, rect, status, colors);
+        }
+    }
+
+    /// Brings the focused control into view after the keyboard moved to it.
+    fn reveal_focus(&mut self, tab: TabId, size: [f32; 2]) {
+        if !std::mem::take(&mut self.reveal) {
+            return;
+        }
+        let Some(state) = self.pages.state_mut(tab) else {
+            return;
+        };
+        let rect = state.page.as_ref().and_then(|page| {
+            let (control, _) = page.focused()?;
+            state.rendered()?.control_rect(control)
+        });
+        let Some(rect) = rect else {
+            return;
+        };
+        let margin = 8.0;
+        for (axis, (start, length)) in [(rect.x, rect.width), (rect.y, rect.height)]
+            .into_iter()
+            .enumerate()
+        {
+            let scroll = &mut state.scroll[axis];
+            if start - margin < *scroll {
+                *scroll = (start - margin).max(0.0);
+            } else if start + length + margin > *scroll + size[axis] {
+                *scroll = (start + length + margin - size[axis]).min(start);
+            }
         }
     }
 

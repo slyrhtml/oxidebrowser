@@ -22,7 +22,10 @@ impl<'t> Context<'_, 't> {
         let measuring = std::mem::replace(&mut self.measuring, true);
         // Floats around the box do not change what it asks for.
         self.floats.push(Floats::default());
+        let field = node.control.and_then(|c| c.size);
         let widths = match &node.content {
+            // A text field asks for its own width, whatever is typed in it.
+            _ if field.is_some() => field.map_or((0.0, 0.0), |size| (size.0, size.0)),
             BoxContent::Replaced(natural) => replaced::widths(&node.style, *natural),
             BoxContent::Inline(items) => inline::widths(self, items, &node.style),
             BoxContent::Blocks(children) if node.style.display.is_table() => {

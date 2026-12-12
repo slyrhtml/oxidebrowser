@@ -31,8 +31,8 @@ pub struct Frame {
 pub struct Hit {
     pub rect: Rect,
     pub frame: Option<usize>,
-    /// The `<a>` element, or `None` for a box that only covers.
-    pub link: Option<NodeId>,
+    /// The link, control or label clicked, or `None` for a box that only covers.
+    pub target: Option<NodeId>,
 }
 
 /// How far each scrolling element has been scrolled.
@@ -153,8 +153,8 @@ impl DisplayList {
         clip
     }
 
-    /// The link under a point in document coordinates.
-    pub fn link_at(&self, point: [f32; 2], placements: &[Placement]) -> Option<NodeId> {
+    /// What would be clicked at a point in document coordinates.
+    pub fn target_at(&self, point: [f32; 2], placements: &[Placement]) -> Option<NodeId> {
         // Later items paint on top, so search from the end.
         self.hits
             .iter()
@@ -165,7 +165,7 @@ impl DisplayList {
                     .visible(hit.rect)
                     .is_some_and(|r| r.contains(point[0], point[1]))
             })
-            .and_then(|hit| hit.link)
+            .and_then(|hit| hit.target)
     }
 
     /// The innermost element under a point that can still scroll by `delta`,

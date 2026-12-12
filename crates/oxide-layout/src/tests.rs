@@ -24,6 +24,7 @@ fn run(css: &str, html: &str) -> (Document, Layout) {
         &styles,
         (400.0, 300.0),
         &ImageSizes::new(),
+        &Default::default(),
         &mut Fixed,
     );
     (doc, result)
@@ -187,8 +188,8 @@ fn links_and_list_markers() {
     let mut lines = Vec::new();
     all_lines_ref(layout.root.as_ref().unwrap(), &mut lines);
     let link = doc.elements_by_tag("a").next();
-    assert_eq!(lines[0].runs[0].link, link);
-    assert_eq!(lines[0].runs[1].link, None);
+    assert_eq!(lines[0].runs[0].target, link);
+    assert_eq!(lines[0].runs[1].target, None);
 
     fn markers(f: &BoxFragment, out: &mut Vec<String>) {
         out.extend(f.marker.as_ref().map(|m| m.text.clone()));

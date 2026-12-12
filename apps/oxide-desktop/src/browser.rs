@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use oxide_engine::Url;
+use oxide_engine::{Request, Submission, Url};
 use oxide_network::{Purpose, check};
 
 use crate::tabs::{NEW_TAB_URL, Tab, TabId, Tabs, resolve_input};
@@ -43,6 +43,8 @@ pub enum Action {
         url: Url,
         new_tab: bool,
     },
+    /// A form on the active page was sent.
+    Submit(Submission),
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -60,6 +62,8 @@ pub struct Browser {
     pub titles: HashMap<TabId, String>,
     /// Message about the last thing that could not be done.
     pub notice: Option<String>,
+    /// A form sent from the active tab, waiting to be loaded.
+    pub submitted: Option<Request>,
 }
 
 impl Browser {
@@ -88,6 +92,7 @@ impl Browser {
             Action::SelectTabIndex(index) => self.tabs.select_index(index),
             Action::CycleTab(step) => self.tabs.cycle(step),
             Action::FollowLink { url, new_tab } => self.follow(url, new_tab),
+            Action::Submit(submission) => self.submit(submission),
             Action::ZoomIn => {
                 let zoom = self.settings.zoom;
                 let next = ZOOM_STEPS.into_iter().find(|&z| z > zoom + 0.001);
@@ -115,6 +120,28 @@ impl Browser {
         }
         tracing::info!(%url, "follow link");
         self.tabs.active_mut().follow(url.into(), from);
+    }
+
+    fn submit(&mut self, submission: Submission) {
+        let Submission { url, body, new_tab } = submission;
+        let from = self.tabs.active().url().to_owned();
+        let source = Url::parse(&from).ok();
+        if let Some(source) = &source
+            && let Err(error) = check(&url, Purpose::FormSubmission { from: source })
+        {
+            self.notice = Some(error.to_string());
+            return;
+        }
+        if new_tab {
+            self.tabs.open();
+        }
+        tracing::info!(%url, "send form");
+        self.tabs.active_mut().follow(url.to_string(), from);
+        self.submitted = Some(Request {
+            url: url.into(),
+            from: source,
+            form: Some(body),
+        });
     }
 
     pub fn title(&self, tab: &Tab) -> String {

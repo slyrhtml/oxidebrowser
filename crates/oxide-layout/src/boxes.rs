@@ -3,10 +3,13 @@
 
 use std::sync::Arc;
 
-use oxide_dom::{Document, Element, NodeData, NodeId};
+use oxide_dom::{
+    Document, Element, NodeData, NodeId,
+    forms::{ControlKind, FormState, control_kind, labelled_control},
+};
 use oxide_style::{Color, ComputedStyle, Display, Float, Length, ListStyle, StyleTree};
 
-use crate::{ImageSizes, table};
+use crate::{Control, ImageSizes, control, table};
 
 #[derive(Debug)]
 pub(crate) struct LayoutBox {
@@ -16,6 +19,7 @@ pub(crate) struct LayoutBox {
     pub content: BoxContent,
     /// Columns and rows a table cell covers.
     pub span: (u16, u16),
+    pub control: Option<Control>,
 }
 
 #[derive(Debug)]
@@ -31,7 +35,7 @@ pub(crate) enum BoxContent {
 pub(crate) struct Span {
     pub style: Arc<ComputedStyle>,
     pub background: Color,
-    pub link: Option<NodeId>,
+    pub target: Option<NodeId>,
 }
 
 #[derive(Debug)]
@@ -46,19 +50,28 @@ pub(crate) enum InlineItem {
     /// Horizontal margin and padding of an inline element.
     Gap(f32, Span),
     Anchor(NodeId),
+    /// The text caret.
+    Caret,
 }
 
 struct Builder<'a> {
     doc: &'a Document,
     styles: &'a StyleTree,
     images: &'a ImageSizes,
+    forms: &'a FormState,
 }
 
-pub(crate) fn build(doc: &Document, styles: &StyleTree, images: &ImageSizes) -> Option<LayoutBox> {
+pub(crate) fn build(
+    doc: &Document,
+    styles: &StyleTree,
+    images: &ImageSizes,
+    forms: &FormState,
+) -> Option<LayoutBox> {
     let builder = Builder {
         doc,
         styles,
         images,
+        forms,
     };
     let root = doc
         .children(doc.root())
@@ -85,15 +98,24 @@ impl Pending {
             }
             InlineItem::Break | InlineItem::Atomic(..) => true,
             InlineItem::Gap(width, _) => *width != 0.0,
+            InlineItem::Caret => true,
             InlineItem::Anchor(_) | InlineItem::OutOfFlow(_) | InlineItem::Float(_) => false,
         })
     }
 }
 
 impl Builder<'_> {
-    fn link_of(&self, node: NodeId) -> Option<NodeId> {
+    /// The node itself, if clicking its text should act on it: a link, a
+    /// button, or the label of a control.
+    fn target_of(&self, node: NodeId) -> Option<NodeId> {
         let element = self.doc.element(node)?;
-        (element.name == "a" && element.attr("href").is_some()).then_some(node)
+        let target = match element.name.as_str() {
+            "a" => element.attr("href").is_some(),
+            "button" => true,
+            "label" => labelled_control(self.doc, node).is_some(),
+            _ => false,
+        };
+        target.then_some(node)
     }
 
     fn anchor_of(&self, node: NodeId) -> Option<NodeId> {
@@ -117,26 +139,31 @@ impl Builder<'_> {
         &self,
         node: NodeId,
         style: Arc<ComputedStyle>,
-        link: Option<NodeId>,
+        target: Option<NodeId>,
         marker: Option<String>,
     ) -> LayoutBox {
-        let link = self.link_of(node).or(link);
+        let target = self.target_of(node).or(target);
         // Text directly in a block has no inline background of its own.
         let span = Span {
             style: style.clone(),
             background: Color::TRANSPARENT,
-            link,
+            target,
         };
         let mut blocks = Vec::new();
         let mut pending = Pending::default();
-        let flex = style.display.is_flex();
-        if flex {
+        let kind = control_kind(self.doc, node);
+        // A `<button>` is made of its children. Other controls are not.
+        let made = kind.filter(|_| self.doc.tag(node) != Some("button"));
+        let flex = style.display.is_flex() && made.is_none();
+        if let Some(kind) = made {
+            pending.items = control::content(self.doc, self.forms, node, kind, &span);
+        } else if flex {
             self.flex_items(node, &span, &mut blocks);
         } else {
             self.children(node, &span, &mut pending, &mut blocks);
         }
         // Tables and rows hold only boxes, so stray text is wrapped in one.
-        let holds_boxes = flex || style.display.is_table_structure();
+        let holds_boxes = made.is_none() && (flex || style.display.is_table_structure());
         let content = if blocks.is_empty() && !holds_boxes {
             BoxContent::Inline(pending.items)
         } else {
@@ -151,8 +178,12 @@ impl Builder<'_> {
                 .clamp(1, most)
         };
         let cell_span = (covers("colspan", 100), covers("rowspan", 1000));
+        let control = kind.map(|kind| control::describe(self.doc, self.forms, node, kind, &style));
         let content = match self.replaced(node, &style) {
             Some(natural) => BoxContent::Replaced(natural),
+            None if matches!(kind, Some(ControlKind::Checkbox | ControlKind::Radio)) => {
+                BoxContent::Replaced(Some(control::CHECK_SIZE))
+            }
             None => content,
         };
         let mut built = LayoutBox {
@@ -161,6 +192,7 @@ impl Builder<'_> {
             marker,
             content,
             span: cell_span,
+            control,
         };
         if built.style.display.is_table() && built.style.border_collapse {
             table::collapse_borders(&mut built);
@@ -186,11 +218,11 @@ impl Builder<'_> {
                     style.blockify();
                     style.float = Float::None;
                     let style = Arc::new(style);
-                    let mut item = self.block(child, style.clone(), span.link, None);
+                    let mut item = self.block(child, style.clone(), span.target, None);
                     let replaced = Span {
                         style,
                         background: Color::TRANSPARENT,
-                        link: span.link,
+                        target: span.target,
                     };
                     if let Some(content) = replacement(element, &replaced)
                         && !matches!(item.content, BoxContent::Replaced(_))
@@ -264,7 +296,7 @@ impl Builder<'_> {
         };
         if style.out_of_flow() || style.float != Float::None {
             let out = style.out_of_flow();
-            let taken = Box::new(self.block(node, style, parent.link, marker));
+            let taken = Box::new(self.block(node, style, parent.target, marker));
             pending.items.push(if out {
                 InlineItem::OutOfFlow(taken)
             } else {
@@ -272,13 +304,14 @@ impl Builder<'_> {
             });
             return;
         }
-        // An image in a line is a box in it, like an `inline-block`.
-        let image = style.display == Display::Inline && self.replaced(node, &style).is_some();
+        // An image or control in a line is a box in it, like an `inline-block`.
+        let image = style.display == Display::Inline
+            && (self.replaced(node, &style).is_some() || control_kind(self.doc, node).is_some());
         if style.display.is_atomic() || image {
             if let Some(anchor) = self.anchor_of(node) {
                 pending.items.push(InlineItem::Anchor(anchor));
             }
-            let atomic = self.block(node, style, parent.link, marker);
+            let atomic = self.block(node, style, parent.target, marker);
             pending
                 .items
                 .push(InlineItem::Atomic(Box::new(atomic), parent.clone()));
@@ -287,7 +320,7 @@ impl Builder<'_> {
         let inline = style.display == Display::Inline;
         if !inline || self.contains_block(node) {
             flush(pending, &parent.style, blocks);
-            blocks.push(self.block(node, style, parent.link, marker));
+            blocks.push(self.block(node, style, parent.target, marker));
             return;
         }
 
@@ -297,7 +330,7 @@ impl Builder<'_> {
             } else {
                 parent.background
             },
-            link: self.link_of(node).or(parent.link),
+            target: self.target_of(node).or(parent.target),
             style,
         };
         if let Some(anchor) = self.anchor_of(node) {
@@ -340,8 +373,8 @@ impl Builder<'_> {
     }
 }
 
-/// What stands in for an element whose content is not its children. Images and
-/// form controls are not drawn yet, so their text is shown.
+/// What stands in for an element whose content is not its children. Images
+/// that have not loaded show their text.
 fn replacement(element: &Element, span: &Span) -> Option<Vec<InlineItem>> {
     let text = match element.name.as_str() {
         "br" => return Some(vec![InlineItem::Break]),
@@ -349,13 +382,6 @@ fn replacement(element: &Element, span: &Span) -> Option<Vec<InlineItem>> {
             .attr("alt")
             .filter(|a| !a.is_empty())
             .map(|alt| format!("[{alt}]")),
-        "input" => {
-            let label = element
-                .attr("value")
-                .or_else(|| element.attr("placeholder"))
-                .unwrap_or("");
-            Some(format!("[{label}]"))
-        }
         _ => return None,
     };
     Some(
@@ -387,6 +413,7 @@ fn flush(pending: &mut Pending, parent: &Arc<ComputedStyle>, blocks: &mut Vec<La
         marker: None,
         content: BoxContent::Inline(std::mem::take(&mut pending.items)),
         span: (1, 1),
+        control: None,
     });
 }
 

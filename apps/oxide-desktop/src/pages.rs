@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use oxide_engine::{MediaContext, Page, Rendered, Request, ScrollOffsets, Url};
+use oxide_engine::{Effect, MediaContext, Page, Rendered, Request, ScrollOffsets, Url};
 use oxide_gpu::TextEngine;
 
 use crate::{
@@ -31,6 +31,8 @@ pub struct PageState {
     pub page: Option<Box<Page>>,
     pub error: Option<String>,
     rendered: Option<(LayoutKey, Rendered)>,
+    /// The page has changed since it was laid out.
+    stale: bool,
     /// Top left of the visible part, in CSS pixels.
     pub scroll: [f32; 2],
     /// Scroll positions of boxes inside the page.
@@ -42,6 +44,19 @@ pub struct PageState {
 impl PageState {
     pub fn rendered(&self) -> Option<&Rendered> {
         self.rendered.as_ref().map(|r| &r.1)
+    }
+
+    /// Which load this is.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Moves form focus to the next control on screen.
+    pub fn focus_next(&mut self, backwards: bool) -> Effect {
+        match (&mut self.page, &self.rendered) {
+            (Some(page), Some((_, rendered))) => page.focus_next(rendered, backwards),
+            _ => Effect::None,
+        }
     }
 }
 
@@ -126,7 +141,8 @@ impl Pages {
                 continue;
             }
             let from = source.and_then(|s| Url::parse(&s).ok());
-            self.start(id, Request { url, from });
+            let form = None;
+            self.start(id, Request { url, from, form });
         }
     }
 
@@ -136,7 +152,24 @@ impl Pages {
         };
         let url = state.url.clone();
         let from = source.and_then(|s| Url::parse(s).ok());
-        self.start(tab, Request { url, from });
+        // A form is never posted a second time without being asked.
+        let form = None;
+        self.start(tab, Request { url, from, form });
+    }
+
+    /// Sends a form. This loads even if the address is the one shown.
+    pub fn submit(&mut self, tab: TabId, request: Request) {
+        let state = self.states.entry(tab).or_default();
+        state.url.clone_from(&request.url);
+        state.fragment = fragment(&request.url).map(str::to_owned);
+        self.start(tab, request);
+    }
+
+    /// Marks a page to be laid out again, keeping what is on screen until then.
+    pub fn invalidate(&mut self, tab: TabId) {
+        if let Some(state) = self.states.get_mut(&tab) {
+            state.stale = true;
+        }
     }
 
     fn start(&mut self, tab: TabId, request: Request) {
@@ -218,7 +251,8 @@ impl Pages {
             height: size[1],
             reduced_motion,
         };
-        if state.rendered.as_ref().is_none_or(|(k, _)| *k != key) {
+        let stale = std::mem::take(&mut state.stale);
+        if stale || state.rendered.as_ref().is_none_or(|(k, _)| *k != key) {
             let fonts = self.fonts.get_or_insert_with(TextEngine::new);
             let media = MediaContext {
                 width: size[0],
