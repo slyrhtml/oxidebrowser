@@ -593,7 +593,7 @@ fn set(style: &mut ComputedStyle, name: &str, value: &[Token], context: Context<
                 Some(images) => (**images).clone(),
                 None => Background::default(),
             };
-            background::set(&mut changed, name, value, units)?;
+            background::set(&mut changed, name, value, units, style.color)?;
             style.background_images = Some(Arc::new(changed));
         }
         "font-size" => {

@@ -4,6 +4,7 @@ mod background;
 mod calc;
 mod colors;
 mod computed;
+mod gradient;
 mod grid;
 mod matching;
 mod properties;
@@ -17,12 +18,13 @@ use std::{
 use oxide_css::{Declaration, MediaContext, Selector, Stylesheet, Token, parse_declarations};
 use oxide_dom::{Document, NodeData, NodeId};
 
-pub use background::{Background, BackgroundLayer, BackgroundSize};
+pub use background::{Background, BackgroundImage, BackgroundLayer, BackgroundSize};
 pub use computed::{
     Align, Border, Clear, ComputedStyle, CustomProperties, Decoration, Display, Distribution,
     Edges, FlexDirection, FlexStyle, FlexWrap, Float, FontFamily, LineHeight, ListStyle, Overflow,
     Position, TextAlign, TextTransform, VerticalAlign, WhiteSpace,
 };
+pub use gradient::{Direction, Extent, Gradient, GradientShape, Stop};
 pub use grid::{
     Area, AutoRepeat, Breadth, GridLine, GridStyle, MAX_TRACKS, RepeatKind, Template, Track,
 };

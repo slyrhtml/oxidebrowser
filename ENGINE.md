@@ -42,7 +42,9 @@ document.
   its boxes then its text, and starts a new batch when the clip changes or a box
   must cover earlier text.
 - A tiled background is one rectangle whose texture repeats, however small the
-  tile. Painting is what finds out which background images are wanted:
+  tile. A gradient is a strip of colors made when painting, which the image
+  shader lays across the tile.
+- Painting is what finds out which background images are wanted:
   `Rendered::backgrounds_wanted` lists those that have not arrived.
 - Scroll positions are not part of layout. The display list records clip, scroll
   and fixed regions, and positions are applied when drawing and hit testing.

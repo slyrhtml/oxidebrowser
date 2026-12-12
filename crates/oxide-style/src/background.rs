@@ -1,13 +1,16 @@
 //! Background images and where they go.
 //!
-//! Only `url()` images are drawn. A layer holding anything else, such as a
-//! gradient, keeps its place in the list and paints nothing.
+//! `url()` images and gradients are drawn. A layer holding any other kind of
+//! image keeps its place in the list and paints nothing.
 
 use std::sync::Arc;
 
 use oxide_css::Token;
 
-use crate::values::{Length, Linear, Units, color, components, keyword, length};
+use crate::{
+    gradient::{self, Gradient},
+    values::{Color, Length, Linear, Units, color, components, keyword, length},
+};
 
 /// Most layers kept of one list.
 const MAX_LAYERS: usize = 8;
@@ -26,18 +29,24 @@ pub enum BackgroundSize {
 /// number of images, and the other lists repeat as often as needed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Background {
-    images: Vec<Option<Arc<str>>>,
+    images: Vec<Option<BackgroundImage>>,
     positions: Vec<[Length; 2]>,
     sizes: Vec<BackgroundSize>,
     /// Whether to tile across and down.
     repeats: Vec<[bool; 2]>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum BackgroundImage {
+    /// As written, so possibly relative to the document.
+    Url(Arc<str>),
+    Gradient(Arc<Gradient>),
+}
+
 /// One image and how to place it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BackgroundLayer<'a> {
-    /// As written, so possibly relative to the document.
-    pub url: &'a str,
+    pub image: &'a BackgroundImage,
     pub position: [Length; 2],
     pub size: BackgroundSize,
     pub repeat: [bool; 2],
@@ -59,7 +68,7 @@ impl Background {
     pub fn layers(&self) -> impl DoubleEndedIterator<Item = BackgroundLayer<'_>> {
         self.images.iter().enumerate().filter_map(|(i, image)| {
             Some(BackgroundLayer {
-                url: image.as_deref()?,
+                image: image.as_ref()?,
                 position: self.positions[i % self.positions.len()],
                 size: self.sizes[i % self.sizes.len()],
                 repeat: self.repeats[i % self.repeats.len()],
@@ -79,7 +88,7 @@ pub(crate) fn copy(name: &str, from: &Background, to: &mut Background) {
 }
 
 /// The comma-separated parts of a value.
-fn list(value: &[Token]) -> Vec<&[Token]> {
+pub(crate) fn list(value: &[Token]) -> Vec<&[Token]> {
     let mut items = Vec::new();
     let mut depth = 0usize;
     let mut start = 0;
@@ -110,19 +119,27 @@ fn address(part: &[Token]) -> Option<&str> {
     }
 }
 
-/// An image, or `None` for `none` and for kinds that are not drawn.
-fn image(part: &[Token]) -> Option<Option<Arc<str>>> {
+/// An image, or `None` for `none` and for kinds that are not drawn. A gradient
+/// that cannot be read makes the value invalid.
+fn image(part: &[Token], units: Units, current: Color) -> Option<Option<BackgroundImage>> {
     if let Some(url) = address(part) {
-        return Some(Some(url.trim()).filter(|u| !u.is_empty()).map(Arc::from));
+        let url = Some(url.trim()).filter(|u| !u.is_empty());
+        return Some(url.map(|u| BackgroundImage::Url(u.into())));
     }
     match part {
+        [Token::Function(name), arguments @ .., Token::RightParen]
+            if gradient::is_supported(name) =>
+        {
+            let gradient = gradient::parse(name, arguments, units, current)?;
+            Some(Some(BackgroundImage::Gradient(Arc::new(gradient))))
+        }
         [Token::Function(_), ..] => Some(None),
         _ => (keyword(part).as_deref() == Some("none")).then_some(None),
     }
 }
 
 /// `left`, `top` and so on: which axis it names, if only one, and how far along.
-fn side(part: &[Token]) -> Option<(Option<usize>, f32)> {
+pub(crate) fn side(part: &[Token]) -> Option<(Option<usize>, f32)> {
     Some(match keyword(part)?.as_str() {
         "left" => (Some(0), 0.0),
         "right" => (Some(0), 100.0),
@@ -150,7 +167,7 @@ fn from_end(offset: Length) -> Option<Length> {
     })
 }
 
-fn position(parts: &[&[Token]], units: Units) -> Option<[Length; 2]> {
+pub(crate) fn position(parts: &[&[Token]], units: Units) -> Option<[Length; 2]> {
     let center = Length::Percent(50.0);
     let along = |percent: f32| Length::Percent(percent);
     match *parts {
@@ -245,13 +262,14 @@ pub(crate) fn set(
     name: &str,
     value: &[Token],
     units: Units,
+    current: Color,
 ) -> Option<()> {
     let items = list(value).into_iter().take(MAX_LAYERS);
     match name {
         "background-image" => {
             background.images = items
                 .map(|item| match components(item)[..] {
-                    [part] => image(part),
+                    [part] => image(part, units, current),
                     _ => None,
                 })
                 .collect::<Option<_>>()?;

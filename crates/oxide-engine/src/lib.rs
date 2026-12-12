@@ -22,7 +22,7 @@ pub use oxide_dom::NodeId;
 pub use oxide_dom::forms::ControlKind;
 pub use oxide_layout::{Font, Rect, TextMeasurer};
 pub use oxide_network::Url;
-pub use oxide_paint::{Bitmap, DisplayItem, DisplayList, Images, ScrollOffsets};
+pub use oxide_paint::{Bitmap, DisplayItem, DisplayList, Images, Ramp, ScrollOffsets};
 pub use oxide_style::{Color, FontFamily};
 pub use render::{Rendered, Snapshot, Target};
 

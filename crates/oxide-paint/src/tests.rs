@@ -223,3 +223,54 @@ fn background_images_are_sized_placed_and_clipped() {
         [0.0, 0.0, 400.0, 300.0]
     );
 }
+
+#[test]
+fn gradients_become_strips_of_color_laid_across_the_box() {
+    let draw = |gradient: &str| {
+        let css = format!("div {{ width: 100px; height: 50px; background-image: {gradient} }}");
+        let (_, list) = run(&css, "<div></div>");
+        let found = list.items.iter().find_map(|item| match item {
+            DisplayItem::Image { bitmap, ramp, .. } => Some((bitmap.clone(), ramp.unwrap())),
+            _ => None,
+        });
+        found.expect("the gradient is drawn")
+    };
+    // The color at a position from 0 to 1 along the strip.
+    let at = |bitmap: &Bitmap, along: f32| {
+        let i = ((along * bitmap.width as f32) as usize).min(bitmap.width as usize - 1) * 4;
+        let p = &bitmap.rgba[i..i + 4];
+        [p[0], p[1], p[2], p[3]]
+    };
+
+    let (bitmap, ramp) = draw("linear-gradient(to right, red, blue)");
+    assert_eq!(
+        (ramp.origin, ramp.per_pixel, ramp.radial),
+        ([0.0, 25.0], [0.01, 0.0], false)
+    );
+    assert_eq!(at(&bitmap, 0.0), [255, 0, 0, 255]);
+    assert_eq!(at(&bitmap, 1.0), [0, 0, 255, 255]);
+
+    // A hard edge, and stops out of order that move up to the one before.
+    let (bitmap, _) = draw("linear-gradient(red 75%, blue 25%)");
+    assert_eq!(at(&bitmap, 0.74), [255, 0, 0, 255]);
+    assert_eq!(at(&bitmap, 0.76), [0, 0, 255, 255]);
+
+    // Fading out keeps the color.
+    let (bitmap, _) = draw("linear-gradient(red, transparent)");
+    let middle = at(&bitmap, 0.5);
+    assert_eq!(&middle[..3], [255, 0, 0]);
+    assert!((126..=129).contains(&middle[3]), "{middle:?}");
+
+    // A repeating one covers a single period.
+    let (bitmap, ramp) = draw("repeating-linear-gradient(red 0 10px, blue 10px 20px)");
+    assert!(ramp.repeating);
+    assert_eq!((ramp.start, ramp.scale), (0.0, 2.5));
+    assert_eq!(at(&bitmap, 0.25), [255, 0, 0, 255]);
+    assert_eq!(at(&bitmap, 0.75), [0, 0, 255, 255]);
+
+    let (_, ramp) = draw("radial-gradient(circle farthest-side, red, blue)");
+    assert_eq!(
+        (ramp.origin, ramp.per_pixel, ramp.radial),
+        ([50.0, 25.0], [0.02, 0.02], true)
+    );
+}

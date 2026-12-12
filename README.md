@@ -20,7 +20,8 @@ cargo test --workspace
   zoom and a settings panel
 - Loading over HTTP, HTTPS, `file:` and `data:`, on background threads
 - Oxide's own HTML parser, CSS cascade, block and inline layout and GPU painting
-- PNG, JPEG, GIF and WebP images, including background images
+- PNG, JPEG, GIF and WebP images, background images, and linear and radial
+  gradients
 - Flexbox, grid, tables, floats, `inline-block`, relative, absolute and fixed positioning, `z-index`
   and scrolling boxes
 - Forms: text fields, checkboxes, radio buttons, selects and buttons, sent by

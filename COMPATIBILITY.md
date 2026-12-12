@@ -53,8 +53,7 @@ Computing a property does not mean it is drawn yet; that depends on layout.
   pixels is kept for layout; combinations that do not reduce to one value with a
   floor and a ceiling are ignored, and table columns ignore mixed widths.
 - **Unsupported:** `vertical-align` outside table
-  cells, transforms, transitions, animations, gradients,
-  `@import`, `@supports`, `@font-face`, `@keyframes`, CSS nesting.
+  cells, transforms, transitions, animations, `@import`, `@supports`, `@font-face`, `@keyframes`, CSS nesting.
 
 ## Layout and painting
 
@@ -95,10 +94,18 @@ them. Clipping ignores rounded corners. Overflow on `html` and `body` is ignored
 Background images: `url()` images on boxes and on the page, in several layers,
 with `background-image`, `-position`, `-size`, `-repeat` and the `background`
 shorthand. They load once a layout shows a box that uses them, at most 200 per
-page. Not supported: gradients, images behind inline elements (such as icons
-after a link), clipping to rounded corners, `background-attachment`,
-`-origin`, `-clip`, `-position-x` and `-position-y`; `space` and `round` tile
-like `repeat`.
+page. Not supported: images behind inline elements (such as icons after a
+link), `background-attachment`, `-origin`, `-clip`, `-position-x` and
+`-position-y`; `space` and `round` tile like `repeat`.
+
+Gradients: `linear-gradient()`, `radial-gradient()` and their repeating forms,
+with angles, sides and corners, shapes and sizes, color stops and hints. Conic
+gradients are not supported. A hard edge between colors is softened by up to
+1/1024 of the gradient's length, a color hint is approximated by two straight
+blends, and at most 2000 differently shaped gradients are drawn on one page.
+
+`border-radius` clips background images, gradients and `<img>`, though not the
+contents of an `overflow: hidden` box.
 
 Images: PNG, JPEG, the first frame of GIF, and WebP, with intrinsic sizing,
 aspect ratio and size limits. They load after the page is shown, at most 200 per

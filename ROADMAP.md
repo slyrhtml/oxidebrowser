@@ -19,7 +19,7 @@
 Done: `overflow`, positioning, floats, `inline-block`, flexbox, tables, raster
 images, forms, layout on its own thread with styles reused when they cannot have
 changed, random-input tests of the parsers and layout, `calc()`, `min()`,
-`max()` and `clamp()`, grid, and background images (without gradients).
+`max()` and `clamp()`, grid, background images, and linear and radial gradients.
 
 Not done: SVG, incremental layout and coverage-guided
 fuzzing.

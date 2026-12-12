@@ -2,6 +2,7 @@
 
 mod bitmap;
 mod frames;
+mod gradient;
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -11,11 +12,16 @@ use oxide_dom::{
 };
 use oxide_layout::{BoxFragment, Content, Control, Font, Layout, Line, Rect, TextRun};
 use oxide_style::{
-    Background, BackgroundLayer, BackgroundSize, Color, ComputedStyle, Edges, Position, StyleTree,
+    Background, BackgroundImage, BackgroundLayer, BackgroundSize, Color, ComputedStyle, Edges,
+    Gradient, Position, StyleTree,
 };
 
 pub use bitmap::{Bitmap, Images};
 pub use frames::{Frame, FrameKind, Hit, Placement, ScrollOffsets, intersect};
+pub use gradient::Ramp;
+
+/// Most different gradient strips made for one page.
+const MAX_RAMPS: usize = 2000;
 
 /// The color of focus rings and ticked controls.
 const ACCENT: Color = Color::rgb(0, 95, 204);
@@ -49,6 +55,11 @@ pub enum DisplayItem {
         tile: Rect,
         repeat: [bool; 2],
         bitmap: Arc<Bitmap>,
+        /// Set if `bitmap` is the strip of colors of a gradient.
+        ramp: Option<Ramp>,
+        /// A rectangle and the radius of its corners, outside which nothing
+        /// is drawn.
+        round: Option<(Rect, f32)>,
     },
     /// The items that follow belong to this frame, or to none.
     Frame(Option<usize>),
@@ -120,6 +131,7 @@ pub fn paint(
         viewport_elements: [root, body],
         current: None,
         clips: HashMap::new(),
+        ramps: HashMap::new(),
     };
     if let Some(root) = &layout.root {
         painter.stacking_context(root, None);
@@ -154,6 +166,8 @@ struct Painter<'a, 'b> {
     current: Option<usize>,
     /// The frame made for each box that has one.
     clips: HashMap<*const BoxFragment, usize>,
+    /// The strips made so far, by gradient and tile size.
+    ramps: HashMap<(*const Gradient, u32, u32), (Ramp, Arc<Bitmap>)>,
 }
 
 fn positioned(fragment: &BoxFragment) -> bool {
@@ -381,7 +395,8 @@ impl<'a> Painter<'a, '_> {
                     width: fragment.rect.width - widths.left - widths.right,
                     height: fragment.rect.height - widths.top - widths.bottom,
                 };
-                self.background_images(background, area, fragment.rect);
+                let round = rounded(fragment);
+                self.background_images(background, area, fragment.rect, round);
             }
         }
         self.border(fragment);
@@ -647,19 +662,42 @@ impl<'a> Painter<'a, '_> {
                 tile: rect,
                 repeat: [false; 2],
                 bitmap,
+                ramp: None,
+                round: rounded(fragment),
             });
         }
     }
 
     /// The layers of a background placed by `area` and clipped to `bounds`,
     /// the bottom one first.
-    fn background_images(&mut self, background: &Background, area: Rect, bounds: Rect) {
+    fn background_images(
+        &mut self,
+        background: &Background,
+        area: Rect,
+        bounds: Rect,
+        round: Option<(Rect, f32)>,
+    ) {
         for layer in background.layers().rev() {
-            let Some(bitmap) = (self.backgrounds)(layer.url) else {
-                continue;
-            };
-            let Some(tile) = tile(&layer, area, bitmap.natural) else {
-                continue;
+            let (tile, bitmap, ramp) = match layer.image {
+                BackgroundImage::Url(url) => {
+                    let Some(bitmap) = (self.backgrounds)(url) else {
+                        continue;
+                    };
+                    let natural = (bitmap.natural.0 as f32, bitmap.natural.1 as f32);
+                    let Some(tile) = tile(&layer, area, Some(natural)) else {
+                        continue;
+                    };
+                    (tile, bitmap, None)
+                }
+                BackgroundImage::Gradient(gradient) => {
+                    let Some(tile) = tile(&layer, area, None) else {
+                        continue;
+                    };
+                    let Some((ramp, bitmap)) = self.ramp(gradient, tile) else {
+                        continue;
+                    };
+                    (tile, bitmap, Some(ramp))
+                }
             };
             // Along an axis that does not repeat, there is only the one copy.
             let mut rect = bounds;
@@ -679,9 +717,30 @@ impl<'a> Painter<'a, '_> {
                     tile,
                     repeat: layer.repeat,
                     bitmap,
+                    ramp,
+                    round,
                 });
             }
         }
+    }
+
+    fn ramp(&mut self, gradient: &Gradient, tile: Rect) -> Option<(Ramp, Arc<Bitmap>)> {
+        let key = (
+            std::ptr::from_ref(gradient),
+            tile.width.to_bits(),
+            tile.height.to_bits(),
+        );
+        if let Some(made) = self.ramps.get(&key) {
+            return Some(made.clone());
+        }
+        if self.ramps.len() >= MAX_RAMPS {
+            return None;
+        }
+        let (ramp, pixels) = gradient::ramp(gradient, tile.width, tile.height);
+        let size = (gradient::RAMP_WIDTH, 1);
+        let bitmap = Arc::new(Bitmap::new(size.0, size.1, size, pixels));
+        self.ramps.insert(key, (ramp, bitmap.clone()));
+        Some((ramp, bitmap))
     }
 
     /// The page's own background images, which go under everything and reach
@@ -697,7 +756,7 @@ impl<'a> Painter<'a, '_> {
             height: self.list.height.max(viewport.1),
         };
         let painted = self.list.items.len();
-        self.background_images(background, root, canvas);
+        self.background_images(background, root, canvas, None);
         let added = self.list.items.len() - painted;
         self.list.items.rotate_right(added);
     }
@@ -757,9 +816,16 @@ impl<'a> Painter<'a, '_> {
     }
 }
 
-/// Where the first copy of a background image goes.
-fn tile(layer: &BackgroundLayer<'_>, area: Rect, natural: (u32, u32)) -> Option<Rect> {
-    let (width, height) = (natural.0 as f32, natural.1 as f32);
+/// The corners to cut an image to, if the box has rounded ones.
+fn rounded(fragment: &BoxFragment) -> Option<(Rect, f32)> {
+    let radius = fragment.style.border_radius;
+    (radius > 0.0).then_some((fragment.rect, radius))
+}
+
+/// Where the first copy of a background image goes. A gradient has no size of
+/// its own, `natural`, and takes the area's.
+fn tile(layer: &BackgroundLayer<'_>, area: Rect, natural: Option<(f32, f32)>) -> Option<Rect> {
+    let (width, height) = natural.unwrap_or((area.width, area.height));
     if width <= 0.0 || height <= 0.0 {
         return None;
     }
@@ -772,9 +838,9 @@ fn tile(layer: &BackgroundLayer<'_>, area: Rect, natural: (u32, u32)) -> Option<
             let h = h.map(|h| h.resolve(area.height));
             match (w, h) {
                 (Some(w), Some(h)) => (w, h),
-                // The other side keeps the image's shape.
-                (Some(w), None) => (w, height * w / width),
-                (None, Some(h)) => (width * h / height, h),
+                // The other side keeps an image's shape.
+                (Some(w), None) => (w, natural.map_or(height, |_| height * w / width)),
+                (None, Some(h)) => (natural.map_or(width, |_| width * h / height), h),
                 (None, None) => (width, height),
             }
         }

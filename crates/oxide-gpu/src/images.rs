@@ -14,6 +14,14 @@ pub(crate) struct Instance {
     pub tile: [f32; 4],
     /// Above zero along an axis that repeats.
     pub repeat: [f32; 2],
+    /// For a gradient: its origin in the tile, and positions per pixel.
+    pub line: [f32; 4],
+    /// For a gradient: where its strip starts, its scale, 0 for no gradient,
+    /// 1 for a line or 2 for circles, and above zero if the strip repeats.
+    pub along: [f32; 4],
+    /// The rectangle whose corners are rounded, and their radius.
+    pub round: [f32; 4],
+    pub radius: f32,
 }
 
 struct Uploaded {
@@ -66,6 +74,10 @@ impl ImagePainter {
                         0 => Float32x4,
                         1 => Float32x4,
                         2 => Float32x2,
+                        3 => Float32x4,
+                        4 => Float32x4,
+                        5 => Float32x4,
+                        6 => Float32,
                     ],
                 }],
             },

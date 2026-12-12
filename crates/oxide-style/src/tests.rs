@@ -278,7 +278,10 @@ fn background_layers_from_the_shorthand_and_longhands() {
         let layers: Vec<_> = images.iter().flat_map(|b| b.layers()).collect();
         let owned: Vec<_> = layers
             .iter()
-            .map(|l| (l.url.to_owned(), l.position, l.size, l.repeat))
+            .filter_map(|l| match l.image {
+                BackgroundImage::Url(url) => Some((url.to_string(), l.position, l.size, l.repeat)),
+                BackgroundImage::Gradient(_) => None,
+            })
             .collect();
         (style.background, owned)
     };
@@ -340,4 +343,74 @@ fn background_layers_from_the_shorthand_and_longhands() {
     assert_eq!(found.len(), 1);
     let (_, found) = layers("background-image: url(a.png); background-image: none");
     assert!(found.is_empty());
+}
+
+#[test]
+fn gradients_are_read() {
+    let gradient = |value: &str| {
+        let css = format!("#t {{ color: blue; background-image: {value} }}");
+        let style = style_of(&css, "<p id=t>x</p>");
+        let images = style.background_images.clone()?;
+        let layer = images.layers().next()?;
+        match layer.image {
+            BackgroundImage::Gradient(gradient) => Some((**gradient).clone()),
+            BackgroundImage::Url(_) => None,
+        }
+    };
+    let px = |v| Some(Length::Px(v));
+
+    let plain = gradient("linear-gradient(red, currentColor)").unwrap();
+    assert_eq!(
+        plain.shape,
+        GradientShape::Linear(Direction::Toward(0.0, 1.0))
+    );
+    assert_eq!(
+        plain.stops,
+        [Stop::Color(RED, None), Stop::Color(BLUE, None)]
+    );
+    assert!(!plain.repeating);
+
+    let striped = gradient("repeating-linear-gradient(to top left, red 0 10px, 15px, blue 20px)");
+    let striped = striped.unwrap();
+    assert_eq!(
+        striped.shape,
+        GradientShape::Linear(Direction::Toward(-1.0, -1.0))
+    );
+    assert_eq!(
+        striped.stops,
+        [
+            Stop::Color(RED, px(0.0)),
+            Stop::Color(RED, px(10.0)),
+            Stop::Hint(Length::Px(15.0)),
+            Stop::Color(BLUE, px(20.0)),
+        ]
+    );
+    assert!(striped.repeating);
+
+    let turned = gradient("linear-gradient(0.25turn, red, blue)").unwrap();
+    let GradientShape::Linear(Direction::Angle(angle)) = turned.shape else {
+        panic!("an angle");
+    };
+    assert!((angle - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
+
+    let round = gradient("radial-gradient(circle closest-side at left 10px top, red, blue)");
+    assert_eq!(
+        round.unwrap().shape,
+        GradientShape::Radial {
+            circle: true,
+            extent: Extent::ClosestSide,
+            center: [Length::Px(10.0), Length::Percent(0.0)],
+        }
+    );
+
+    for bad in [
+        "linear-gradient(red)",
+        "linear-gradient(red, 10px, 20px, blue)",
+        "linear-gradient(10px, red, blue)",
+        "linear-gradient(to nowhere, red, blue)",
+        "radial-gradient(circle 1px 2px 3px, red, blue)",
+        "conic-gradient(red, blue)",
+    ] {
+        assert_eq!(gradient(bad), None, "{bad}");
+    }
 }

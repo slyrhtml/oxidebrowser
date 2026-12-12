@@ -13,7 +13,7 @@ use std::ops::Range;
 
 use oxide_layout::Rect;
 use oxide_paint::{
-    Bitmap, DisplayItem, DisplayList, FrameKind, Placement, ScrollOffsets, intersect,
+    Bitmap, DisplayItem, DisplayList, FrameKind, Placement, Ramp, ScrollOffsets, intersect,
 };
 use oxide_style::Color;
 
@@ -132,17 +132,42 @@ impl<'a> Batcher<'a> {
         }
     }
 
-    fn image(&mut self, clip: Rect, area: Rect, tile: Rect, repeat: [bool; 2], bitmap: &'a Bitmap) {
+    /// Everything about an image but where it is drawn.
+    fn instance(
+        &self,
+        tile: Rect,
+        repeat: [bool; 2],
+        ramp: Option<Ramp>,
+        round: Option<(Rect, f32)>,
+    ) -> Instance {
+        let flag = |on: bool| f32::from(u8::from(on));
+        let scale = self.view.scale;
+        let mut instance = Instance {
+            tile: self.view.to_pixels(tile),
+            repeat: repeat.map(flag),
+            ..bytemuck::Zeroable::zeroed()
+        };
+        if let Some(ramp) = ramp {
+            let [x, y] = ramp.origin;
+            let [across, down] = ramp.per_pixel;
+            instance.line = [x * scale, y * scale, across / scale, down / scale];
+            let shape = if ramp.radial { 2.0 } else { 1.0 };
+            instance.along = [ramp.start, ramp.scale, shape, flag(ramp.repeating)];
+        }
+        if let Some((rect, radius)) = round {
+            instance.round = self.view.to_pixels(rect);
+            instance.radius = radius * scale;
+        }
+        instance
+    }
+
+    fn image(&mut self, clip: Rect, area: Rect, mut instance: Instance, bitmap: &'a Bitmap) {
         if intersect(area, clip).is_none() {
             return;
         }
         // Images draw after boxes, so one that covers text starts afresh.
         self.batch(clip, Some(area));
-        let instance = Instance {
-            rect: self.view.to_pixels(area),
-            tile: self.view.to_pixels(tile),
-            repeat: repeat.map(|r| f32::from(u8::from(r))),
-        };
+        instance.rect = self.view.to_pixels(area);
         self.images.push((instance, bitmap));
         self.covered.push(area);
         if let Some(batch) = self.batches.last_mut() {
@@ -215,9 +240,13 @@ impl<'a> Batcher<'a> {
                     tile,
                     repeat,
                     bitmap,
+                    ramp,
+                    round,
                 } => {
                     let (area, tile) = (placement.apply(*rect), placement.apply(*tile));
-                    self.image(clip, area, tile, *repeat, bitmap);
+                    let round = round.map(|(rect, radius)| (placement.apply(rect), radius));
+                    let instance = self.instance(tile, *repeat, *ramp, round);
+                    self.image(clip, area, instance, bitmap);
                 }
                 DisplayItem::Text {
                     x,
