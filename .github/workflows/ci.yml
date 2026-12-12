@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup component add rustfmt clippy
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
+  commit-messages:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: No co-authors or trailers
+        run: |
+          status=0
+          for commit in $(git rev-list HEAD); do
+            git log -1 --format=%B "$commit" > "$RUNNER_TEMP/message"
+            if ! sh .githooks/commit-msg "$RUNNER_TEMP/message"; then
+              echo "rejected: $commit"
+              status=1
+            fi
+          done
+          exit $status

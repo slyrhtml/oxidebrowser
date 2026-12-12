@@ -1,6 +1,19 @@
 # Oxide
 
 An independent web browser written in Rust, with its own engine. Early
-development: nothing here is ready for everyday browsing.
+development: it cannot display web pages yet and is not safe for real browsing.
 
-Read [AGENTS.md](AGENTS.md) before contributing.
+## Build
+
+```sh
+./scripts/setup.sh
+cargo test --workspace
+```
+
+## Documentation
+
+[Architecture](ARCHITECTURE.md) · [Roadmap](ROADMAP.md) ·
+[Compatibility](COMPATIBILITY.md) · [Security](SECURITY.md) ·
+[Performance](PERFORMANCE.md) · [Contributing](CONTRIBUTING.md)
+
+No license has been chosen yet, so all rights are reserved for now.
