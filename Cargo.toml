@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/oxide-desktop", "crates/oxide-dom", "crates/oxide-html", "tests/policy"]
+members = ["apps/oxide-desktop", "crates/oxide-dom", "crates/oxide-css", "crates/oxide-html", "crates/oxide-style", "tests/policy"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,8 +10,10 @@ repository = "https://github.com/slyrhtml/oxidebrowser"
 publish = false
 
 [workspace.dependencies]
+oxide-css = { path = "crates/oxide-css" }
 oxide-dom = { path = "crates/oxide-dom" }
 oxide-html = { path = "crates/oxide-html" }
+oxide-style = { path = "crates/oxide-style" }
 encoding_rs = "0.8"
 
 egui = "0.35"

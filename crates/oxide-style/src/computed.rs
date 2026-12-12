@@ -1,0 +1,233 @@
+//! The computed style of one element.
+
+use std::sync::Arc;
+
+use crate::values::{Color, Length};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Display {
+    None,
+    Block,
+    Inline,
+    ListItem,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextAlign {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhiteSpace {
+    Normal,
+    NoWrap,
+    Pre,
+    PreWrap,
+    PreLine,
+}
+
+impl WhiteSpace {
+    pub fn collapses_spaces(self) -> bool {
+        matches!(self, Self::Normal | Self::NoWrap | Self::PreLine)
+    }
+
+    pub fn keeps_newlines(self) -> bool {
+        matches!(self, Self::Pre | Self::PreWrap | Self::PreLine)
+    }
+
+    pub fn wraps(self) -> bool {
+        !matches!(self, Self::Pre | Self::NoWrap)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FontFamily {
+    Serif,
+    SansSerif,
+    Monospace,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LineHeight {
+    Normal,
+    /// A multiple of the font size, inherited as the multiple.
+    Factor(f32),
+    Px(f32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListStyle {
+    None,
+    Disc,
+    Circle,
+    Square,
+    Decimal,
+    LowerAlpha,
+    UpperAlpha,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextTransform {
+    None,
+    Uppercase,
+    Lowercase,
+    Capitalize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Decoration {
+    pub underline: bool,
+    pub line_through: bool,
+}
+
+/// Values for the four sides of a box.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Edges<T> {
+    pub top: T,
+    pub right: T,
+    pub bottom: T,
+    pub left: T,
+}
+
+impl<T: Copy> Edges<T> {
+    pub fn all(value: T) -> Self {
+        Self {
+            top: value,
+            right: value,
+            bottom: value,
+            left: value,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Border {
+    pub width: f32,
+    pub visible: bool,
+    /// `None` means the element's text color.
+    pub color: Option<Color>,
+}
+
+impl Default for Border {
+    fn default() -> Self {
+        Self {
+            // `medium`
+            width: 3.0,
+            visible: false,
+            color: None,
+        }
+    }
+}
+
+/// Custom properties in effect on an element, shared with descendants that add
+/// none of their own.
+pub type CustomProperties = Arc<std::collections::HashMap<String, Vec<oxide_css::Token>>>;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ComputedStyle {
+    // Inherited.
+    pub color: Color,
+    pub font_size: f32,
+    pub font_weight: u16,
+    pub italic: bool,
+    pub font_family: FontFamily,
+    pub line_height: LineHeight,
+    pub text_align: TextAlign,
+    pub white_space: WhiteSpace,
+    pub visible: bool,
+    pub list_style: ListStyle,
+    pub text_transform: TextTransform,
+    pub custom: CustomProperties,
+    /// This element's decoration together with its ancestors'.
+    pub decoration: Decoration,
+
+    // Not inherited.
+    pub display: Display,
+    pub background: Color,
+    /// `None` is `auto`.
+    pub margin: Edges<Option<Length>>,
+    pub padding: Edges<Length>,
+    pub border: Edges<Border>,
+    pub border_radius: f32,
+    pub width: Option<Length>,
+    pub height: Option<Length>,
+    pub min_width: Option<Length>,
+    pub max_width: Option<Length>,
+    pub min_height: Option<Length>,
+    pub border_box: bool,
+    /// True when `opacity` is zero. Partial opacity is not supported.
+    pub transparent: bool,
+}
+
+impl ComputedStyle {
+    pub fn initial() -> Self {
+        Self {
+            color: Color::BLACK,
+            font_size: 16.0,
+            font_weight: 400,
+            italic: false,
+            font_family: FontFamily::Serif,
+            line_height: LineHeight::Normal,
+            text_align: TextAlign::Left,
+            white_space: WhiteSpace::Normal,
+            visible: true,
+            list_style: ListStyle::Disc,
+            text_transform: TextTransform::None,
+            custom: CustomProperties::default(),
+            decoration: Decoration::default(),
+            display: Display::Inline,
+            background: Color::TRANSPARENT,
+            margin: Edges::all(Some(Length::ZERO)),
+            padding: Edges::all(Length::ZERO),
+            border: Edges::default(),
+            border_radius: 0.0,
+            width: None,
+            height: None,
+            min_width: None,
+            max_width: None,
+            min_height: None,
+            border_box: false,
+            transparent: false,
+        }
+    }
+
+    /// The style a child starts from before any declaration applies.
+    pub fn inherited(parent: &Self) -> Self {
+        Self {
+            color: parent.color,
+            font_size: parent.font_size,
+            font_weight: parent.font_weight,
+            italic: parent.italic,
+            font_family: parent.font_family,
+            line_height: parent.line_height,
+            text_align: parent.text_align,
+            white_space: parent.white_space,
+            visible: parent.visible,
+            list_style: parent.list_style,
+            text_transform: parent.text_transform,
+            custom: parent.custom.clone(),
+            decoration: parent.decoration,
+            ..Self::initial()
+        }
+    }
+
+    pub fn line_height_px(&self) -> f32 {
+        match self.line_height {
+            LineHeight::Normal => self.font_size * 1.2,
+            LineHeight::Factor(f) => self.font_size * f,
+            LineHeight::Px(px) => px,
+        }
+    }
+
+    pub fn border_width(&self) -> Edges<f32> {
+        let used = |b: Border| if b.visible { b.width } else { 0.0 };
+        Edges {
+            top: used(self.border.top),
+            right: used(self.border.right),
+            bottom: used(self.border.bottom),
+            left: used(self.border.left),
+        }
+    }
+}

@@ -7,7 +7,7 @@ Status words: **implemented**, **partial**, **planned**, **unsupported**.
 | Document tree | partial: nodes, attributes, mutation, simple queries; no events |
 | Character encodings | implemented via `encoding_rs`: BOM, HTTP charset, `<meta>` prescan |
 | HTML parsing | partial, see below |
-| CSS | planned |
+| CSS parsing and cascade | partial, see below |
 | Layout | planned |
 | Networking | planned |
 | JavaScript | unsupported |
@@ -26,3 +26,25 @@ table foster parenting, `<template>` contents, SVG and MathML namespaces, script
 escape states, quirks mode.
 
 No web-platform conformance suite has been run.
+
+## CSS
+
+Computing a property does not mean it is drawn yet; that depends on layout.
+
+- **Selectors:** type, universal, id, class, attribute (all operators), the four
+  combinators, `:root`, `:link`, `:empty`, `:first/last/only-child`,
+  `:nth-*`, `:not`, `:is`, `:where` (simple arguments only). Interaction states,
+  `:visited` and pseudo-elements parse but never match.
+- **Cascade:** origin, importance, specificity, order, `style` attribute,
+  `inherit`, `initial`, `unset`, custom properties and `var()`. `revert` acts
+  like `unset`.
+- **Media queries:** types, width, height, orientation, color scheme, reduced
+  motion. Other features and range syntax never match.
+- **Properties:** display, visibility, color, background color, font (size,
+  weight, style, generic family), line-height, text alignment, decoration and
+  transform, white-space, list style, margin, padding, border, border-radius,
+  width, height, min/max width, min height, box-sizing, `opacity: 0`.
+- **Units:** px, em, rem, ex, ch, %, viewport units, absolute units.
+- **Unsupported:** flexbox and grid (laid out as blocks), tables, positioning,
+  floats, overflow, transforms, transitions, animations, `calc()`, background
+  images, `@import`, `@supports`, `@font-face`, `@keyframes`, CSS nesting.

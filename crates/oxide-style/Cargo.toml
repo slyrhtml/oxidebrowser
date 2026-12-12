@@ -1,0 +1,18 @@
+[package]
+name = "oxide-style"
+description = "Oxide's selector matching, cascade and computed style"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+oxide-css.workspace = true
+oxide-dom.workspace = true
+
+[dev-dependencies]
+oxide-html.workspace = true
+
+[lints]
+workspace = true

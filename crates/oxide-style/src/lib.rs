@@ -1,0 +1,333 @@
+//! Selector matching, the cascade and computed values.
+
+mod colors;
+mod computed;
+mod matching;
+mod properties;
+mod values;
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock},
+};
+
+use oxide_css::{Declaration, MediaContext, Selector, Stylesheet, Token, parse_declarations};
+use oxide_dom::{Document, NodeId};
+
+pub use computed::{
+    Border, ComputedStyle, CustomProperties, Decoration, Display, Edges, FontFamily, LineHeight,
+    ListStyle, TextAlign, TextTransform, WhiteSpace,
+};
+pub use matching::matches;
+pub use values::{Color, Length};
+
+use properties::{Context, apply, expand};
+
+static USER_AGENT: LazyLock<Stylesheet> =
+    LazyLock::new(|| Stylesheet::parse(include_str!("ua.css")));
+
+/// Longest value, in tokens, that `var()` substitution may produce. Stops
+/// properties that double each other from exhausting memory.
+const MAX_SUBSTITUTED: usize = 4096;
+
+/// Computed styles for every element attached to a document.
+pub struct StyleTree {
+    styles: Vec<Option<Arc<ComputedStyle>>>,
+}
+
+impl StyleTree {
+    /// `None` for non-elements and elements inside `display: none`.
+    pub fn get(&self, node: NodeId) -> Option<&Arc<ComputedStyle>> {
+        self.styles.get(node.index())?.as_ref()
+    }
+}
+
+/// Where a declaration ranks in the cascade, lowest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Level {
+    UserAgent,
+    Hint,
+    Author,
+    Inline,
+    AuthorImportant,
+    InlineImportant,
+    UserAgentImportant,
+}
+
+struct Candidate<'a> {
+    selector: &'a Selector,
+    declarations: &'a [Declaration],
+    user_agent: bool,
+    order: usize,
+}
+
+/// Rules filed by the most selective part of their subject, so that each
+/// element only tests rules that could match it.
+#[derive(Default)]
+struct RuleIndex<'a> {
+    by_id: HashMap<&'a str, Vec<Candidate<'a>>>,
+    by_class: HashMap<&'a str, Vec<Candidate<'a>>>,
+    by_tag: HashMap<&'a str, Vec<Candidate<'a>>>,
+    other: Vec<Candidate<'a>>,
+    count: usize,
+}
+
+impl<'a> RuleIndex<'a> {
+    fn add(&mut self, sheet: &'a Stylesheet, user_agent: bool, media: &MediaContext) {
+        for rule in &sheet.rules {
+            if !rule.media.iter().all(|m| m.matches(media)) {
+                continue;
+            }
+            for selector in &rule.selectors {
+                let subject = &selector.subject;
+                let list = if let Some(id) = subject.ids.first() {
+                    self.by_id.entry(id).or_default()
+                } else if let Some(class) = subject.classes.first() {
+                    self.by_class.entry(class).or_default()
+                } else if let Some(tag) = &subject.tag {
+                    self.by_tag.entry(tag).or_default()
+                } else {
+                    &mut self.other
+                };
+                list.push(Candidate {
+                    selector,
+                    declarations: &rule.declarations,
+                    user_agent,
+                    order: self.count,
+                });
+                self.count += 1;
+            }
+        }
+    }
+
+    /// Every declaration that applies to an element, weakest first.
+    /// `hints` come from presentational attributes and `inline` from `style`.
+    fn cascade<'b>(
+        &self,
+        doc: &Document,
+        node: NodeId,
+        hints: &'b [Declaration],
+        inline: &'b [Declaration],
+    ) -> Vec<&'b Declaration>
+    where
+        'a: 'b,
+    {
+        let Some(element) = doc.element(node) else {
+            return Vec::new();
+        };
+        let none = (0, 0, 0);
+        let mut matched: Vec<(Level, oxide_css::Specificity, usize, &'b Declaration)> =
+            hints.iter().map(|d| (Level::Hint, none, 0, d)).collect();
+        matched.extend(inline.iter().map(|d| {
+            let level = if d.important {
+                Level::InlineImportant
+            } else {
+                Level::Inline
+            };
+            (level, none, 0, d)
+        }));
+        let candidates = element
+            .id()
+            .and_then(|id| self.by_id.get(id))
+            .into_iter()
+            .chain(element.classes().filter_map(|c| self.by_class.get(c)))
+            .chain(self.by_tag.get(element.name.as_str()))
+            .chain(Some(&self.other))
+            .flatten();
+        for candidate in candidates {
+            if !matches(doc, node, candidate.selector) {
+                continue;
+            }
+            for declaration in candidate.declarations {
+                let level = match (candidate.user_agent, declaration.important) {
+                    (true, false) => Level::UserAgent,
+                    (true, true) => Level::UserAgentImportant,
+                    (false, false) => Level::Author,
+                    (false, true) => Level::AuthorImportant,
+                };
+                matched.push((
+                    level,
+                    candidate.selector.specificity,
+                    candidate.order,
+                    declaration,
+                ));
+            }
+        }
+        // Stable, so declarations within one rule keep their order.
+        matched.sort_by_key(|&(level, specificity, order, _)| (level, specificity, order));
+        matched.into_iter().map(|m| m.3).collect()
+    }
+}
+
+/// Old presentational attributes, which rank below every author rule.
+fn hints(doc: &Document, node: NodeId) -> Vec<Declaration> {
+    let Some(element) = doc.element(node) else {
+        return Vec::new();
+    };
+    let mut css = String::new();
+    let mut hint = |property: &str, value: Option<&str>| {
+        if let Some(value) = value.filter(|v| !v.contains([';', '{', '}'])) {
+            css.push_str(&format!("{property}:{value};"));
+        }
+    };
+    hint("background-color", element.attr("bgcolor"));
+    match element.name.as_str() {
+        "font" => hint("color", element.attr("color")),
+        "body" => hint("color", element.attr("text")),
+        "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "td" | "th" | "tr" => {
+            hint("text-align", element.attr("align"));
+        }
+        _ => {}
+    }
+    if css.is_empty() {
+        Vec::new()
+    } else {
+        parse_declarations(&css)
+    }
+}
+
+/// Replaces `var()` references. `None` if a reference cannot be resolved.
+fn substitute(
+    value: &[Token],
+    custom: &CustomProperties,
+    depth: usize,
+    out: &mut Vec<Token>,
+) -> Option<()> {
+    if depth > 16 {
+        return None;
+    }
+    let mut i = 0;
+    while i < value.len() {
+        if out.len() > MAX_SUBSTITUTED {
+            return None;
+        }
+        if !matches!(&value[i], Token::Function(f) if f == "var") {
+            out.push(value[i].clone());
+            i += 1;
+            continue;
+        }
+        let mut open = 1;
+        let mut end = i + 1;
+        while end < value.len() && open > 0 {
+            match value[end] {
+                Token::Function(_) | Token::LeftParen => open += 1,
+                Token::RightParen => open -= 1,
+                _ => {}
+            }
+            end += 1;
+        }
+        let inner = &value[i + 1..end - usize::from(open == 0)];
+        let comma = inner.iter().position(|t| *t == Token::Comma);
+        let name = inner[..comma.unwrap_or(inner.len())]
+            .iter()
+            .find_map(|t| match t {
+                Token::Ident(n) => Some(n),
+                _ => None,
+            })?;
+        match (custom.get(name), comma) {
+            (Some(found), _) => substitute(found, custom, depth + 1, out)?,
+            (None, Some(comma)) => substitute(&inner[comma + 1..], custom, depth + 1, out)?,
+            (None, None) => return None,
+        }
+        i = end;
+    }
+    Some(())
+}
+
+fn uses_var(value: &[Token]) -> bool {
+    value
+        .iter()
+        .any(|t| matches!(t, Token::Function(f) if f == "var"))
+}
+
+fn compute(declarations: &[&Declaration], context: Context<'_>) -> ComputedStyle {
+    let mut style = ComputedStyle::inherited(context.parent);
+
+    // Custom properties first, since other values may refer to them. Only
+    // ones that change something force a copy of the inherited map.
+    let own: Vec<_> = declarations
+        .iter()
+        .filter(|d| d.name.starts_with("--") && style.custom.get(&d.name) != Some(&d.value))
+        .collect();
+    if !own.is_empty() {
+        let mut custom = (*style.custom).clone();
+        for d in own {
+            custom.insert(d.name.clone(), d.value.clone());
+        }
+        style.custom = Arc::new(custom);
+    }
+
+    let mut longhands = Vec::new();
+    for declaration in declarations.iter().filter(|d| !d.name.starts_with("--")) {
+        if uses_var(&declaration.value) {
+            let mut value = Vec::new();
+            if substitute(&declaration.value, &style.custom, 0, &mut value).is_some() {
+                longhands.extend(expand(&declaration.name, &value));
+            }
+        } else {
+            longhands.extend(expand(&declaration.name, &declaration.value));
+        }
+    }
+    // `em` lengths depend on the font size, and `currentColor` on the color,
+    // so those two are settled before everything else.
+    let early = |name: &str| matches!(name, "font-size" | "color");
+    for (name, value) in longhands.iter().filter(|(n, _)| early(n)) {
+        apply(&mut style, name, value, context);
+    }
+    for (name, value) in longhands.iter().filter(|(n, _)| !early(n)) {
+        apply(&mut style, name, value, context);
+    }
+    style
+}
+
+/// Computes the style of every rendered element. `author` sheets are in
+/// document order.
+pub fn style_document(doc: &Document, author: &[Stylesheet], media: &MediaContext) -> StyleTree {
+    let mut index = RuleIndex::default();
+    index.add(&USER_AGENT, true, media);
+    for sheet in author {
+        index.add(sheet, false, media);
+    }
+
+    let initial = ComputedStyle::initial();
+    let mut rem = initial.font_size;
+    let mut styles: Vec<Option<Arc<ComputedStyle>>> = vec![None; doc.len()];
+    // Document order visits parents before children.
+    for node in doc.descendants(doc.root()) {
+        let Some(element) = doc.element(node) else {
+            continue;
+        };
+        let parent_node = doc.parent(node);
+        let is_root = parent_node == Some(doc.root());
+        let parent = match parent_node.and_then(|p| styles[p.index()].clone()) {
+            Some(parent) => parent,
+            None if is_root => Arc::new(initial.clone()),
+            // Inside a `display: none` subtree.
+            None => continue,
+        };
+
+        let hints = hints(doc, node);
+        let inline = element
+            .attr("style")
+            .map(parse_declarations)
+            .unwrap_or_default();
+        let ordered = index.cascade(doc, node, &hints, &inline);
+
+        let context = Context {
+            parent: &parent,
+            rem,
+            viewport: (media.width, media.height),
+        };
+        let style = compute(&ordered, context);
+        if is_root {
+            rem = style.font_size;
+        }
+        if style.display != Display::None {
+            styles[node.index()] = Some(Arc::new(style));
+        }
+    }
+    StyleTree { styles }
+}
+
+#[cfg(test)]
+mod tests;

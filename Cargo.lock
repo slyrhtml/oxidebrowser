@@ -2046,6 +2046,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxide-css"
+version = "0.1.0"
+
+[[package]]
 name = "oxide-desktop"
 version = "0.1.0"
 dependencies = [
@@ -2075,6 +2079,15 @@ dependencies = [
 [[package]]
 name = "oxide-policy"
 version = "0.1.0"
+
+[[package]]
+name = "oxide-style"
+version = "0.1.0"
+dependencies = [
+ "oxide-css",
+ "oxide-dom",
+ "oxide-html",
+]
 
 [[package]]
 name = "parking"

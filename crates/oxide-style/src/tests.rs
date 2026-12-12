@@ -1,0 +1,198 @@
+use super::*;
+
+/// Styles `<body>` content with the given sheet and returns the style of the
+/// element with id `t`.
+fn style_of(css: &str, body: &str) -> ComputedStyle {
+    style_with(css, body, &MediaContext::default())
+}
+
+fn style_with(css: &str, body: &str, media: &MediaContext) -> ComputedStyle {
+    let doc = oxide_html::parse(&format!("<body>{body}"));
+    let sheet = Stylesheet::parse(css);
+    let tree = style_document(&doc, &[sheet], media);
+    let target = doc.element_by_id("t").expect("an element with id t");
+    (**tree.get(target).expect("the element is rendered")).clone()
+}
+
+const RED: Color = Color::rgb(255, 0, 0);
+const BLUE: Color = Color::rgb(0, 0, 255);
+const GREEN: Color = Color::rgb(0, 128, 0);
+
+#[test]
+fn specificity_then_order() {
+    let body = "<div class=box><p id=t class=a>x</p></div>";
+    assert_eq!(
+        style_of("p { color: red } p { color: blue }", body).color,
+        BLUE
+    );
+    assert_eq!(
+        style_of(".a { color: red } p { color: blue }", body).color,
+        RED
+    );
+    assert_eq!(
+        style_of(".box > p { color: red } .a { color: blue }", body).color,
+        RED
+    );
+    assert_eq!(
+        style_of("#t { color: red } .box p.a { color: blue }", body).color,
+        RED
+    );
+}
+
+#[test]
+fn important_and_inline() {
+    let body = "<p id=t style='color: green'>x</p>";
+    assert_eq!(style_of("#t { color: red }", body).color, GREEN);
+    assert_eq!(style_of("p { color: red !important }", body).color, RED);
+    let body = "<p id=t style='color: green !important'>x</p>";
+    assert_eq!(style_of("p { color: red !important }", body).color, GREEN);
+}
+
+#[test]
+fn inheritance_and_keywords() {
+    let body = "<div style='color:red; border: 1px solid'><p id=t>x</p></div>";
+    let style = style_of("", body);
+    assert_eq!(style.color, RED);
+    assert!(!style.border.top.visible);
+    let style = style_of("p { border: inherit; color: initial }", body);
+    assert!(style.border.top.visible);
+    assert_eq!(style.color, Color::BLACK);
+}
+
+#[test]
+fn units_resolve_against_font_sizes() {
+    let body = "<div style='font-size:20px'><p id=t>x</p></div>";
+    let style = style_of(
+        "html { font-size: 10px } p { margin: 1em 2rem 10% auto; font-size: 150% }",
+        body,
+    );
+    assert_eq!(style.font_size, 30.0);
+    assert_eq!(style.margin.top, Some(Length::Px(30.0)));
+    assert_eq!(style.margin.right, Some(Length::Px(20.0)));
+    assert_eq!(style.margin.bottom, Some(Length::Percent(10.0)));
+    assert_eq!(style.margin.left, None);
+}
+
+#[test]
+fn shorthands() {
+    let style = style_of(
+        "p { padding: 1px 2px 3px; border-top: 2px dashed #00f; \
+             font: italic bold 20px/1.5 'Fira Code', monospace; \
+             background: url(x.png) no-repeat red }",
+        "<p id=t>x</p>",
+    );
+    assert_eq!(style.padding.left, Length::Px(2.0));
+    assert_eq!(style.padding.bottom, Length::Px(3.0));
+    assert_eq!(style.border.top.width, 2.0);
+    assert_eq!(style.border.top.color, Some(BLUE));
+    assert!(style.border.top.visible && !style.border.left.visible);
+    assert!(style.italic);
+    assert_eq!(style.font_weight, 700);
+    assert_eq!(style.font_size, 20.0);
+    assert_eq!(style.line_height, LineHeight::Factor(1.5));
+    assert_eq!(style.font_family, FontFamily::Monospace);
+    assert_eq!(style.background, RED);
+}
+
+#[test]
+fn colors() {
+    for (value, expected) in [
+        ("#f00", RED),
+        ("#ff000080", Color { a: 128, ..RED }),
+        ("rgb(255, 0, 0)", RED),
+        ("rgb(100% 0% 0% / 50%)", Color { a: 128, ..RED }),
+        ("hsl(240, 100%, 50%)", BLUE),
+        ("RED", RED),
+    ] {
+        let style = style_of(&format!("p {{ color: {value} }}"), "<p id=t>x</p>");
+        assert_eq!(style.color, expected, "{value}");
+    }
+}
+
+#[test]
+fn invalid_values_leave_earlier_ones_in_place() {
+    let style = style_of(
+        "p { color: red; color: nonsense; width: 10px; width: -5px; width: calc(1px) }",
+        "<p id=t>x</p>",
+    );
+    assert_eq!(style.color, RED);
+    assert_eq!(style.width, Some(Length::Px(10.0)));
+}
+
+#[test]
+fn custom_properties() {
+    let body = "<div style='--main: red'><p id=t>x</p></div>";
+    assert_eq!(style_of("p { color: var(--main) }", body).color, RED);
+    assert_eq!(
+        style_of("p { color: var(--other, blue) }", body).color,
+        BLUE
+    );
+    assert_eq!(
+        style_of("p { --a: var(--b); --b: var(--a); color: var(--a) }", body).color,
+        Color::BLACK
+    );
+    // Each level doubles the previous one; expansion must stop.
+    let mut bomb = String::from("p { --a0: 1px 1px;");
+    for i in 1..40 {
+        bomb.push_str(&format!("--a{i}: var(--a{p}) var(--a{p});", p = i - 1));
+    }
+    bomb.push_str("margin: var(--a39) }");
+    style_of(&bomb, body);
+}
+
+#[test]
+fn presentational_hints_rank_below_author_rules() {
+    let body = "<font id=t color=red>x</font>";
+    assert_eq!(style_of("", body).color, RED);
+    assert_eq!(style_of("font { color: blue }", body).color, BLUE);
+}
+
+#[test]
+fn display_none_hides_the_subtree() {
+    let doc = oxide_html::parse("<body><div hidden><p id=t>x</p></div>");
+    let tree = style_document(&doc, &[], &MediaContext::default());
+    assert!(tree.get(doc.element_by_id("t").unwrap()).is_none());
+}
+
+#[test]
+fn media_queries_follow_the_viewport() {
+    let css = "p { color: red } @media (max-width: 500px) { p { color: blue } }";
+    let narrow = MediaContext {
+        width: 400.0,
+        ..MediaContext::default()
+    };
+    assert_eq!(style_of(css, "<p id=t>x</p>").color, RED);
+    assert_eq!(style_with(css, "<p id=t>x</p>", &narrow).color, BLUE);
+}
+
+#[test]
+fn decorations_accumulate() {
+    let style = style_of("", "<u><s id=t>x</s></u>");
+    assert!(style.decoration.underline && style.decoration.line_through);
+}
+
+#[test]
+fn structural_selectors() {
+    let body = "<ul><li>a</li><li id=t>b</li><li>c</li></ul>";
+    for (selector, matched) in [
+        ("li:nth-child(2)", true),
+        ("li:nth-last-child(2)", true),
+        ("li:first-child", false),
+        ("li + li", true),
+        ("li ~ li", true),
+        ("ul > li:not(:first-child)", true),
+        ("ol li", false),
+        ("li:hover", false),
+    ] {
+        let css = format!("{selector} {{ color: red }}");
+        let expected = if matched { RED } else { Color::BLACK };
+        assert_eq!(style_of(&css, body).color, expected, "{selector}");
+    }
+}
+
+#[test]
+fn long_descendant_chains_do_not_backtrack_exponentially() {
+    let css = format!("section {} p {{ color: red }}", "div ".repeat(20));
+    let body = format!("{}<p id=t>x", "<div>".repeat(200));
+    assert_eq!(style_of(&css, &body).color, Color::BLACK);
+}

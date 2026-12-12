@@ -13,6 +13,8 @@ URL -> fetch -> decode -> HTML tokenizer -> tree builder -> Document
 |---|---|---|
 | `oxide-dom` | Arena-backed document tree | implemented |
 | `oxide-html` | Encoding detection, tokenizer, tree builder | partial |
+| `oxide-css` | CSS tokenizer, rules, selectors, media queries | partial |
+| `oxide-style` | Selector matching, cascade, computed values | partial |
 | `apps/oxide-desktop` | Window, event loop, GPU surface, browser interface | implemented (shell only) |
 
 Further crates are added only when there is working code for them.
