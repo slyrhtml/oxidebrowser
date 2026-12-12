@@ -1,11 +1,12 @@
 //! Inline formatting: white-space processing, line breaking and alignment.
 
-use oxide_style::{ComputedStyle, TextAlign, TextTransform};
+use oxide_style::{ComputedStyle, Float, TextAlign, TextTransform};
 
 use crate::{
-    Font, Line, Rect, TextRun,
-    block::Context,
+    BoxFragment, Content, Font, Line, Rect, TextRun,
+    block::{Containing, Context},
     boxes::{InlineItem, Span},
+    floats::Loose,
 };
 
 /// Where the baseline sits below the top of a line. Half of the extra leading
@@ -14,11 +15,31 @@ pub(crate) fn baseline_offset(font_size: f32, line_height: f32) -> f32 {
     (line_height - font_size) / 2.0 + 0.8 * font_size
 }
 
-/// Text that cannot be split across lines.
+/// Text or a box that cannot be split across lines.
 struct Piece<'a> {
     text: String,
     span: &'a Span,
     width: f32,
+    atom: Option<Atom>,
+}
+
+/// An `inline-block` on its way into a line.
+struct Atom {
+    loose: Loose,
+    /// From the top of its margin box to its baseline.
+    ascent: f32,
+    height: f32,
+}
+
+/// The baseline of the last line of text in a box.
+fn last_baseline(fragment: &BoxFragment) -> Option<f32> {
+    match &fragment.content {
+        Content::Boxes(children) => children.iter().rev().find_map(last_baseline),
+        Content::Lines(lines) => lines
+            .iter()
+            .rev()
+            .find_map(|line| line.runs.first().map(|r| r.baseline)),
+    }
 }
 
 struct Lines<'a> {
@@ -47,7 +68,21 @@ impl<'a> Lines<'a> {
             text: text.to_owned(),
             span,
             width,
+            atom: None,
         });
+    }
+
+    /// Where the current line starts and how wide it may be, beside floats.
+    fn room(&self, context: &Context<'_, '_>) -> (f32, f32) {
+        match context.floats.last() {
+            Some(floats) if !context.measuring => floats.range(
+                self.y,
+                self.strut.line_height_px(),
+                self.x,
+                self.x + self.width,
+            ),
+            _ => (self.x, self.width),
+        }
     }
 
     /// Adds the buffered characters to the pending word and empties the buffer.
@@ -69,15 +104,24 @@ impl<'a> Lines<'a> {
             text: " ".to_owned(),
             span,
             width: Self::measure(context, " ", span),
+            atom: None,
         });
         let space_width = space.as_ref().map_or(0.0, |s| s.width);
         // The tolerance keeps rounding from wrapping text that exactly fits.
-        let overflows = self.used + space_width + word_width > self.width + 0.01;
+        let overflows = self.used + space_width + word_width > self.room(context).1 + 0.01;
         if wraps && overflows && !self.current.is_empty() {
             self.end_line(context);
         } else if let Some(space) = space {
             self.used += space.width;
             self.current.push(space);
+        }
+        // A line beside floats that cannot take even one word moves down.
+        while self.current.is_empty()
+            && !context.measuring
+            && word_width > self.room(context).1 + 0.01
+            && let Some(next) = context.floats.last().and_then(|f| f.next_edge(self.y))
+        {
+            self.y = next;
         }
         self.used += word_width;
         self.current.append(&mut self.word);
@@ -86,38 +130,46 @@ impl<'a> Lines<'a> {
     /// Finishes the current line, even if it is empty.
     fn end_line(&mut self, context: &mut Context<'_, '_>) {
         // Join neighbouring pieces that came from the same element.
-        let mut runs: Vec<(String, &Span, f32)> = Vec::new();
+        let mut runs: Vec<Piece<'a>> = Vec::new();
         for piece in std::mem::take(&mut self.current) {
             match runs.last_mut() {
-                Some((text, span, width))
-                    if std::ptr::eq(*span, piece.span) && !piece.text.is_empty() =>
+                Some(run)
+                    if std::ptr::eq(run.span, piece.span)
+                        && !piece.text.is_empty()
+                        && run.atom.is_none() =>
                 {
-                    text.push_str(&piece.text);
-                    *width += piece.width;
+                    run.text.push_str(&piece.text);
+                    run.width += piece.width;
                 }
-                _ => runs.push((piece.text, piece.span, piece.width)),
+                _ => runs.push(piece),
             }
         }
 
         let strut_height = self.strut.line_height_px();
         let mut ascent = baseline_offset(self.strut.font_size, strut_height);
         let mut descent = strut_height - ascent;
-        for (_, span, _) in &runs {
-            let height = span.style.line_height_px();
-            let offset = baseline_offset(span.style.font_size, height);
-            ascent = ascent.max(offset);
-            descent = descent.max(height - offset);
+        for run in &runs {
+            let (above, height) = match &run.atom {
+                Some(atom) => (atom.ascent, atom.height),
+                None => {
+                    let height = run.span.style.line_height_px();
+                    (baseline_offset(run.span.style.font_size, height), height)
+                }
+            };
+            ascent = ascent.max(above);
+            descent = descent.max(height - above);
         }
 
         // Measure joined text so that positions match how it will be shaped.
-        for (text, span, width) in &mut runs {
-            if !text.is_empty() {
-                *width = Self::measure(context, text, span);
+        for run in &mut runs {
+            if !run.text.is_empty() {
+                run.width = Self::measure(context, &run.text, run.span);
             }
         }
-        let line_width: f32 = runs.iter().map(|r| r.2).sum();
-        let spare = (self.width - line_width).max(0.0);
-        let mut x = self.x
+        let line_width: f32 = runs.iter().map(|r| r.width).sum();
+        let (start, room) = self.room(context);
+        let spare = (room - line_width).max(0.0);
+        let mut x = start
             + match self.strut.text_align {
                 TextAlign::Left => 0.0,
                 TextAlign::Center => spare / 2.0,
@@ -126,9 +178,18 @@ impl<'a> Lines<'a> {
         let left = x;
         let baseline = self.y + ascent;
         let mut out = Vec::with_capacity(runs.len());
-        for (text, span, width) in runs {
-            // Gaps have width but no text.
-            if !text.is_empty() {
+        let mut boxes = Vec::new();
+        for Piece {
+            text,
+            span,
+            width,
+            atom,
+        } in runs
+        {
+            if let Some(atom) = atom {
+                boxes.push(context.settle(atom.loose, x, baseline - atom.ascent));
+            } else if !text.is_empty() {
+                // Gaps have width but no text.
                 out.push(TextRun {
                     x,
                     baseline,
@@ -152,6 +213,7 @@ impl<'a> Lines<'a> {
                 height: ascent + descent,
             },
             runs: out,
+            boxes,
         });
         self.y += ascent + descent;
         self.used = 0.0;
@@ -190,24 +252,42 @@ pub(crate) fn widths<'t>(
     strut: &ComputedStyle,
 ) -> (f32, f32) {
     let mut widest = |width: f32| {
-        layout(context, items, strut, 0.0, 0.0, width)
+        let area = Rect {
+            width,
+            ..Rect::default()
+        };
+        let containing = Containing {
+            width,
+            height: None,
+        };
+        layout(context, items, strut, area, containing, &mut Vec::new())
             .0
             .iter()
             .map(|line| line.rect.width)
             .fold(0.0, f32::max)
     };
-    (widest(0.0), widest(1.0e7))
+    let (mut narrowest, mut widest) = (widest(0.0), widest(1.0e7));
+    for item in items {
+        if let InlineItem::Float(node) = item {
+            let (min, max) = context.outer_widths(node);
+            narrowest = narrowest.max(min);
+            widest += max;
+        }
+    }
+    (narrowest, widest)
 }
 
-/// Returns the lines and their total height.
+/// Lines out `items` from the top left of `area`, adding any floats found to
+/// `floats`. Returns the lines and their total height.
 pub(crate) fn layout<'t>(
     context: &mut Context<'_, 't>,
     items: &'t [InlineItem],
     strut: &ComputedStyle,
-    x: f32,
-    y: f32,
-    width: f32,
+    area: Rect,
+    containing: Containing,
+    floats: &mut Vec<BoxFragment>,
 ) -> (Vec<Line>, f32) {
+    let Rect { x, y, width, .. } = area;
     let mut lines = Lines {
         strut,
         x,
@@ -234,7 +314,55 @@ pub(crate) fn layout<'t>(
                 text: String::new(),
                 span,
                 width: *gap,
+                atom: None,
             }),
+            // Measured apart, in `widths`.
+            InlineItem::Float(_) if context.measuring => {}
+            InlineItem::Float(node) => {
+                let pending: f32 = lines.word.iter().map(|p| p.width).sum();
+                let size = context.loose(node, containing).outer();
+                // It goes beside this line if it fits, and below if not.
+                let fits = lines.current.is_empty()
+                    || lines.used + pending + size.0 <= lines.room(context).1;
+                let top = if fits {
+                    lines.y
+                } else {
+                    lines.y + strut.line_height_px()
+                };
+                debug_assert!(node.style.float != Float::None);
+                floats.push(context.float(node, lines.x, top, containing));
+            }
+            InlineItem::Atomic(node, span) => {
+                lines.end_word(context);
+                if std::mem::take(&mut collapsing) {
+                    lines.space = lines.space.take().filter(|_| !lines.current.is_empty());
+                }
+                let (width, atom) = if context.measuring {
+                    let (narrowest, widest) = context.outer_widths(node);
+                    let width = if lines.width < 1.0 { narrowest } else { widest };
+                    (width, None)
+                } else {
+                    let loose = context.loose(node, containing);
+                    let size = loose.outer();
+                    // Its baseline is its last line's, if it has one in view.
+                    let ascent = last_baseline(&loose.fragment)
+                        .filter(|_| !loose.fragment.style.clips())
+                        .map_or(size.1, |b| loose.margin[0] + b - loose.fragment.rect.y);
+                    let atom = Atom {
+                        loose,
+                        ascent,
+                        height: size.1,
+                    };
+                    (size.0, Some(atom))
+                };
+                lines.word.push(Piece {
+                    text: String::new(),
+                    span,
+                    width,
+                    atom,
+                });
+                lines.end_word(context);
+            }
             InlineItem::Break => {
                 lines.end_word(context);
                 lines.end_line(context);

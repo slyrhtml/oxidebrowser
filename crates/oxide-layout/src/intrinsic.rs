@@ -1,11 +1,12 @@
 //! Intrinsic widths: how narrow a box can be made, and how wide it would be if
 //! nothing wrapped. Shrink-to-fit sizing needs both.
 
-use oxide_style::Length;
+use oxide_style::{Float, Length};
 
 use crate::{
-    block::Context,
+    block::{Context, padding},
     boxes::{BoxContent, LayoutBox},
+    floats::Floats,
     inline,
 };
 
@@ -18,19 +19,62 @@ impl<'t> Context<'_, 't> {
             return widths;
         }
         let measuring = std::mem::replace(&mut self.measuring, true);
+        // Floats around the box do not change what it asks for.
+        self.floats.push(Floats::default());
         let widths = match &node.content {
             BoxContent::Inline(items) => inline::widths(self, items, &node.style),
-            BoxContent::Blocks(children) => children
-                .iter()
-                .filter(|c| !c.style.out_of_flow())
-                .fold((0.0, 0.0), |(narrowest, widest): (f32, f32), child| {
+            BoxContent::Blocks(children) => {
+                let (mut narrowest, mut widest): (f32, f32) = (0.0, 0.0);
+                // Floats in a run sit side by side when there is room.
+                let mut row = 0.0;
+                for child in children.iter().filter(|c| !c.style.out_of_flow()) {
                     let (min, max) = self.outer_widths(child);
-                    (narrowest.max(min), widest.max(max))
-                }),
+                    narrowest = narrowest.max(min);
+                    if child.style.float == Float::None {
+                        widest = widest.max(max);
+                        row = 0.0;
+                    } else {
+                        row += max;
+                        widest = widest.max(row);
+                    }
+                }
+                (narrowest, widest)
+            }
         };
+        self.floats.pop();
         self.measuring = measuring;
         self.widths.insert(key, widths);
         widths
+    }
+
+    /// The content width of a float or `inline-block` in a containing block
+    /// `containing` wide.
+    pub(crate) fn shrink_to_fit(&mut self, node: &'t LayoutBox, containing: f32) -> f32 {
+        let style = &node.style;
+        let border = style.border_width();
+        let padding = padding(style, containing);
+        let sides = border.left + border.right + padding.left + padding.right;
+        let margin = |m: Option<Length>| m.map_or(0.0, |l| l.resolve(containing));
+        let content = |length: Option<Length>| {
+            length.map(|l| {
+                let px = l.resolve(containing);
+                if style.border_box {
+                    (px - sides).max(0.0)
+                } else {
+                    px
+                }
+            })
+        };
+        let width = content(style.width).unwrap_or_else(|| {
+            let available =
+                containing - margin(style.margin.left) - margin(style.margin.right) - sides;
+            let (narrowest, widest) = self.content_widths(node);
+            available.max(narrowest).min(widest)
+        });
+        content(style.max_width)
+            .map_or(width, |max| width.min(max))
+            .max(content(style.min_width).unwrap_or(0.0))
+            .max(0.0)
     }
 
     /// The widths a box asks of its container, with padding, border and margin.

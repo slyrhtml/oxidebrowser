@@ -6,6 +6,7 @@ use crate::{
     BoxFragment, Rect,
     block::{Containing, Context, Forced, padding},
     boxes::LayoutBox,
+    floats::Mark,
 };
 
 /// A positioned box waiting to be placed.
@@ -15,6 +16,13 @@ pub(crate) struct Deferred<'t> {
     /// Where it would have been in normal flow.
     x: f32,
     y: f32,
+}
+
+impl Deferred<'_> {
+    pub(crate) fn shift(&mut self, dx: f32, dy: f32) {
+        self.x += dx;
+        self.y += dy;
+    }
 }
 
 fn resolve(length: Option<Length>, base: f32) -> Option<f32> {
@@ -138,7 +146,7 @@ impl<'t> Context<'_, 't> {
         });
 
         // Lay it out at the origin, then move it into place.
-        let anchors = self.anchors.len();
+        let start = self.mark();
         let containing = Containing {
             width: block.width,
             height: Some(block.height),
@@ -148,24 +156,23 @@ impl<'t> Context<'_, 't> {
             height,
         };
         let mut fragment = self.block(node, 0.0, 0.0, containing, forced, false);
+        let end = self.mark();
         let to_x = horizontal.place(block.x, block.width, fragment.rect.width, x);
         let to_y = vertical.place(block.y, block.height, fragment.rect.height, y);
         let (dx, dy) = (to_x - fragment.rect.x, to_y - fragment.rect.y);
         fragment.translate(dx, dy);
-        for anchor in &mut self.anchors[anchors..] {
-            anchor.1 += dy;
-        }
+        self.shift(start, end, dx, dy);
         fragment
     }
 
-    /// Applies `position: relative` to a box already in its place. `anchors` is
-    /// how many anchors there were before it was laid out.
+    /// Applies `position: relative` to a box already in its place. `start` was
+    /// taken before it was laid out.
     pub(crate) fn offset_relative(
         &mut self,
         fragment: &mut BoxFragment,
         style: &ComputedStyle,
         containing: Containing,
-        anchors: usize,
+        start: Mark,
     ) {
         if style.position != Position::Relative {
             return;
@@ -183,8 +190,7 @@ impl<'t> Context<'_, 't> {
             .or_else(|| vertical(offsets.bottom).map(|v| -v))
             .unwrap_or(0.0);
         fragment.translate(dx, dy);
-        for anchor in &mut self.anchors[anchors..] {
-            anchor.1 += dy;
-        }
+        let end = self.mark();
+        self.shift(start, end, dx, dy);
     }
 }

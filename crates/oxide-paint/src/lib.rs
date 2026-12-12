@@ -120,29 +120,32 @@ fn positioned(fragment: &BoxFragment) -> bool {
     !matches!(fragment.style.position, Position::Static | Position::Sticky)
 }
 
+/// Every box directly inside another, however it is held.
+fn inside(fragment: &BoxFragment) -> impl Iterator<Item = &BoxFragment> {
+    let (blocks, lines) = match &fragment.content {
+        Content::Boxes(children) => (children.as_slice(), &[][..]),
+        Content::Lines(lines) => (&[][..], lines.as_slice()),
+    };
+    blocks
+        .iter()
+        .chain(lines.iter().flat_map(|line| &line.boxes))
+        .chain(&fragment.floats)
+        .chain(&fragment.positioned)
+}
+
 /// How far the content of a box reaches, not looking inside boxes that clip.
 fn extent(fragment: &BoxFragment, right: &mut f32, bottom: &mut f32) {
     let mut add = |rect: Rect| {
         *right = right.max(rect.right());
         *bottom = bottom.max(rect.bottom());
     };
-    match &fragment.content {
-        Content::Lines(lines) => lines.iter().for_each(|line| add(line.rect)),
-        Content::Boxes(children) => {
-            for child in children {
-                add(child.rect);
-            }
-        }
+    if let Content::Lines(lines) = &fragment.content {
+        lines.iter().for_each(|line| add(line.rect));
     }
-    for child in &fragment.positioned {
+    for child in inside(fragment) {
         add(child.rect);
     }
-    if let Content::Boxes(children) = &fragment.content {
-        for child in children.iter().filter(|c| !c.style.clips()) {
-            extent(child, right, bottom);
-        }
-    }
-    for child in fragment.positioned.iter().filter(|c| !c.style.clips()) {
+    for child in inside(fragment).filter(|c| !c.style.clips()) {
         extent(child, right, bottom);
     }
 }
@@ -263,11 +266,7 @@ impl<'a> Painter<'a> {
             return;
         }
         let inner = self.content_frame(fragment, frame);
-        let children = match &fragment.content {
-            Content::Boxes(children) => children.as_slice(),
-            Content::Lines(_) => &[],
-        };
-        for child in children.iter().chain(&fragment.positioned) {
+        for child in inside(fragment) {
             if positioned(child) {
                 let frame = if child.style.position == Position::Fixed {
                     Some(self.fixed_frame())
@@ -332,9 +331,10 @@ impl<'a> Painter<'a> {
             self.rect(fragment.rect, style.background, style.border_radius);
         }
         self.border(fragment);
-        // A positioned box with a background hides what is under it from
-        // clicks, unless it is inside a link itself.
-        if positioned(fragment) && style.background.a > 0 {
+        // A link that is a box is clickable all over. A positioned box with a
+        // background hides what is under it from clicks.
+        let own_link = fragment.node.filter(|&n| self.is_link(n));
+        if own_link.is_some() || (positioned(fragment) && style.background.a > 0) {
             self.list.hits.push(Hit {
                 rect: fragment.rect,
                 frame,
@@ -343,13 +343,16 @@ impl<'a> Painter<'a> {
         }
     }
 
+    fn is_link(&self, node: NodeId) -> bool {
+        self.doc
+            .element(node)
+            .is_some_and(|e| e.name == "a" && e.attr("href").is_some())
+    }
+
     fn enclosing_link(&self, node: Option<NodeId>) -> Option<NodeId> {
         let mut node = node;
         while let Some(current) = node {
-            if let Some(element) = self.doc.element(current)
-                && element.name == "a"
-                && element.attr("href").is_some()
-            {
+            if self.is_link(current) {
                 return Some(current);
             }
             node = self.doc.parent(current);
@@ -357,11 +360,34 @@ impl<'a> Painter<'a> {
         None
     }
 
-    /// Everything inside a box that is not positioned: first the backgrounds of
-    /// the blocks, then their text, so no block covers another's text.
+    /// Everything inside a box that is not positioned: the backgrounds of the
+    /// blocks, then floats, then text, so no block covers a float or text.
     fn contents(&mut self, fragment: &BoxFragment, frame: Option<usize>) {
         self.block_backgrounds(fragment, frame);
+        self.floats(fragment, frame);
         self.text(fragment, frame);
+    }
+
+    /// A float or `inline-block`, painted whole.
+    fn whole(&mut self, fragment: &BoxFragment, frame: Option<usize>) {
+        if !positioned(fragment) && !fragment.style.transparent {
+            self.background(fragment, frame);
+            self.contents(fragment, frame);
+        }
+    }
+
+    fn floats(&mut self, fragment: &BoxFragment, frame: Option<usize>) {
+        let inner = self.content_frame(fragment, frame);
+        for float in &fragment.floats {
+            self.whole(float, inner);
+        }
+        if let Content::Boxes(children) = &fragment.content {
+            for child in children {
+                if !positioned(child) && !child.style.transparent {
+                    self.floats(child, inner);
+                }
+            }
+        }
     }
 
     fn block_backgrounds(&mut self, fragment: &BoxFragment, frame: Option<usize>) {
@@ -391,8 +417,8 @@ impl<'a> Painter<'a> {
                 }
             }
             Content::Lines(lines) => {
-                self.switch(inner);
                 for line in lines {
+                    self.switch(inner);
                     self.extend(line.rect);
                     // All backgrounds first, so none covers a neighbor's text.
                     for run in line.runs.iter().filter(|r| r.visible) {
@@ -407,6 +433,9 @@ impl<'a> Painter<'a> {
                             });
                         }
                         self.run(run);
+                    }
+                    for atomic in &line.boxes {
+                        self.whole(atomic, inner);
                     }
                 }
             }

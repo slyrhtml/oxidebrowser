@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use oxide_dom::{Document, NodeData, NodeId};
-use oxide_style::{Color, ComputedStyle, Display, Length, ListStyle, StyleTree};
+use oxide_style::{Color, ComputedStyle, Display, Float, Length, ListStyle, StyleTree};
 
 #[derive(Debug)]
 pub(crate) struct LayoutBox {
@@ -34,6 +34,9 @@ pub(crate) enum InlineItem {
     Break,
     /// A positioned box, kept where it would have been.
     OutOfFlow(Box<LayoutBox>),
+    Float(Box<LayoutBox>),
+    /// An `inline-block`.
+    Atomic(Box<LayoutBox>, Span),
     /// Horizontal margin and padding of an inline element.
     Gap(f32, Span),
     Anchor(NodeId),
@@ -69,9 +72,9 @@ impl Pending {
                 !span.style.white_space.collapses_spaces()
                     || !text.chars().all(|c| c.is_ascii_whitespace())
             }
-            InlineItem::Break => true,
+            InlineItem::Break | InlineItem::Atomic(..) => true,
             InlineItem::Gap(width, _) => *width != 0.0,
-            InlineItem::Anchor(_) | InlineItem::OutOfFlow(_) => false,
+            InlineItem::Anchor(_) | InlineItem::OutOfFlow(_) | InlineItem::Float(_) => false,
         })
     }
 }
@@ -176,11 +179,24 @@ impl Builder<'_> {
         let Some(element) = self.doc.element(node) else {
             return;
         };
-        if style.out_of_flow() {
-            let positioned = self.block(node, style, parent.link, marker);
+        if style.out_of_flow() || style.float != Float::None {
+            let out = style.out_of_flow();
+            let taken = Box::new(self.block(node, style, parent.link, marker));
+            pending.items.push(if out {
+                InlineItem::OutOfFlow(taken)
+            } else {
+                InlineItem::Float(taken)
+            });
+            return;
+        }
+        if style.display == Display::InlineBlock {
+            if let Some(anchor) = self.anchor_of(node) {
+                pending.items.push(InlineItem::Anchor(anchor));
+            }
+            let atomic = self.block(node, style, parent.link, marker);
             pending
                 .items
-                .push(InlineItem::OutOfFlow(Box::new(positioned)));
+                .push(InlineItem::Atomic(Box::new(atomic), parent.clone()));
             return;
         }
         let inline = style.display == Display::Inline;
@@ -245,7 +261,12 @@ impl Builder<'_> {
         self.doc.children(node).iter().any(|&child| {
             self.styles.get(child).is_some_and(|style| {
                 !style.out_of_flow()
-                    && (style.display != Display::Inline || self.contains_block(child))
+                    && style.float == Float::None
+                    && match style.display {
+                        Display::Inline => self.contains_block(child),
+                        Display::InlineBlock => false,
+                        _ => true,
+                    }
             })
         })
     }
@@ -254,19 +275,15 @@ impl Builder<'_> {
 /// Wraps pending inline content in an anonymous block.
 fn flush(pending: &mut Pending, parent: &Arc<ComputedStyle>, blocks: &mut Vec<LayoutBox>) {
     if !pending.has_content() {
-        // Positioned boxes stand alone here. Anchors must survive for fragment
-        // navigation.
-        pending
-            .items
-            .retain(|item| matches!(item, InlineItem::Anchor(_) | InlineItem::OutOfFlow(_)));
-        let (positioned, anchors): (Vec<_>, Vec<_>) = std::mem::take(&mut pending.items)
-            .into_iter()
-            .partition(|item| matches!(item, InlineItem::OutOfFlow(_)));
-        pending.items = anchors;
-        blocks.extend(positioned.into_iter().filter_map(|item| match item {
-            InlineItem::OutOfFlow(positioned) => Some(*positioned),
-            _ => None,
-        }));
+        // Positioned and floated boxes stand alone here. Anchors must survive
+        // for fragment navigation.
+        for item in std::mem::take(&mut pending.items) {
+            match item {
+                InlineItem::OutOfFlow(taken) | InlineItem::Float(taken) => blocks.push(*taken),
+                InlineItem::Anchor(_) => pending.items.push(item),
+                _ => {}
+            }
+        }
         return;
     }
     let mut style = ComputedStyle::inherited(parent);

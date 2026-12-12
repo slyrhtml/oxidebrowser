@@ -51,6 +51,7 @@ big { font-size: larger }
 mark { background-color: #ffff00; color: #000000 }
 hr { border-top: 1px solid #808080; margin: 0.5em auto }
 button {
+  display: inline-block;
   border: 1px solid #767676; background-color: #efefef; color: #000000;
   padding: 1px 6px; text-align: center
 }

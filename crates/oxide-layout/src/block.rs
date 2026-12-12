@@ -3,11 +3,12 @@
 use std::collections::HashMap;
 
 use oxide_dom::NodeId;
-use oxide_style::{ComputedStyle, Edges, Length, Position};
+use oxide_style::{Clear, ComputedStyle, Edges, Float, Length, Position};
 
 use crate::{
     BoxFragment, Content, Font, Rect, TextMeasurer, TextRun,
     boxes::{BoxContent, LayoutBox},
+    floats::Floats,
     inline,
     positioned::Deferred,
 };
@@ -52,20 +53,20 @@ pub(crate) fn padding(style: &ComputedStyle, containing_width: f32) -> Edges<f32
     }
 }
 
-/// Whether the box keeps its children's margins inside it.
-fn contains_margins(style: &ComputedStyle) -> bool {
-    style.out_of_flow() || style.clips()
+/// Whether a box takes part in margin collapsing and block stacking.
+fn in_flow(node: &LayoutBox) -> bool {
+    !node.style.out_of_flow() && node.style.float == Float::None
 }
 
 /// Whether a child's top margin passes through this box's top edge.
 fn open_top(style: &ComputedStyle, width: f32) -> bool {
-    !contains_margins(style)
+    !style.establishes_context()
         && style.border_width().top == 0.0
         && style.padding.top.resolve(width) == 0.0
 }
 
 fn open_bottom(style: &ComputedStyle, width: f32) -> bool {
-    !contains_margins(style)
+    !style.establishes_context()
         && style.border_width().bottom == 0.0
         && style.padding.bottom.resolve(width) == 0.0
         && !matches!(style.height, Some(Length::Px(_)))
@@ -77,7 +78,7 @@ fn collapsed_top(node: &LayoutBox, width: f32) -> Margin {
     match &node.content {
         BoxContent::Blocks(children) if open_top(&node.style, width) => children
             .iter()
-            .find(|c| !c.style.out_of_flow())
+            .find(|c| in_flow(c))
             .map_or(own, |first| own.join(collapsed_top(first, width))),
         _ => own,
     }
@@ -88,7 +89,7 @@ fn collapsed_bottom(node: &LayoutBox, width: f32) -> Margin {
     match &node.content {
         BoxContent::Blocks(children) if open_bottom(&node.style, width) => children
             .iter()
-            .rfind(|c| !c.style.out_of_flow())
+            .rfind(|c| in_flow(c))
             .map_or(own, |last| own.join(collapsed_bottom(last, width))),
         _ => own,
     }
@@ -118,6 +119,8 @@ pub(crate) struct Context<'a, 't> {
     /// the innermost containing block last.
     pub pending: Vec<Vec<Deferred<'t>>>,
     pub fixed: Vec<Deferred<'t>>,
+    /// The floats of each open block formatting context, innermost last.
+    pub floats: Vec<Floats>,
     /// Set while finding intrinsic widths, when nothing is being placed.
     pub measuring: bool,
     pub widths: HashMap<*const LayoutBox, (f32, f32)>,
@@ -135,6 +138,7 @@ impl<'a, 't> Context<'a, 't> {
             viewport,
             pending: Vec::new(),
             fixed: Vec::new(),
+            floats: Vec::new(),
             measuring: false,
             widths: HashMap::new(),
         }
@@ -241,11 +245,21 @@ impl<'a, 't> Context<'a, 't> {
         if establishes {
             self.pending.push(Vec::new());
         }
+        let own_floats = is_root || style.establishes_context();
+        if own_floats {
+            self.floats.push(Floats::default());
+        }
+        let mut floated = Vec::new();
 
         let (content, content_height) = match &node.content {
             BoxContent::Inline(items) => {
-                let (lines, height) =
-                    inline::layout(self, items, style, content_x, content_y, width);
+                let area = Rect {
+                    x: content_x,
+                    y: content_y,
+                    width,
+                    height: 0.0,
+                };
+                let (lines, height) = inline::layout(self, items, style, area, inner, &mut floated);
                 (Content::Lines(lines), height)
             }
             BoxContent::Blocks(children) => {
@@ -258,6 +272,11 @@ impl<'a, 't> Context<'a, 't> {
                         self.defer(child, content_x, cursor + previous.value());
                         continue;
                     }
+                    if child.style.float != Float::None {
+                        let top = cursor + previous.value();
+                        floated.push(self.float(child, content_x, top, inner));
+                        continue;
+                    }
                     // The first child's margin may already have been applied
                     // outside this box. The root never collapses with children.
                     let absorbed = first && !is_root && open_top(style, containing.width);
@@ -267,19 +286,26 @@ impl<'a, 't> Context<'a, 't> {
                     } else {
                         previous.join(collapsed_top(child, width)).value()
                     };
-                    let anchors = self.anchors.len();
-                    let mut fragment = self.block(
-                        child,
-                        content_x,
-                        cursor + gap,
-                        inner,
-                        Forced::default(),
-                        false,
-                    );
+                    let mut top = cursor + gap;
+                    let mut left = content_x;
+                    let mut room = inner;
+                    if let Some(floats) = self.floats.last() {
+                        if child.style.clear != Clear::None {
+                            top = floats.below(child.style.clear).map_or(top, |b| top.max(b));
+                        }
+                        // A box with its own context sits beside floats
+                        // rather than under them.
+                        if child.style.establishes_context() && child.style.width.is_none() {
+                            (left, room.width) =
+                                floats.range(top, 1.0, content_x, content_x + width);
+                        }
+                    }
+                    let start = self.mark();
+                    let mut fragment = self.block(child, left, top, room, Forced::default(), false);
                     cursor = fragment.rect.bottom();
                     previous = collapsed_bottom(child, width);
                     // Relative positioning moves the box but not its place.
-                    self.offset_relative(&mut fragment, &child.style, inner, anchors);
+                    self.offset_relative(&mut fragment, &child.style, inner, start);
                     fragments.push(fragment);
                 }
                 if is_root || !open_bottom(style, containing.width) {
@@ -289,6 +315,13 @@ impl<'a, 't> Context<'a, 't> {
             }
         };
 
+        // A box with its own context grows to hold its floats.
+        let content_height = match own_floats.then(|| self.floats.pop()).flatten() {
+            Some(floats) => floats
+                .bottom()
+                .map_or(content_height, |b| content_height.max(b - content_y)),
+            None => content_height,
+        };
         let height = limit(declared_height.unwrap_or(content_height));
         let rect = Rect {
             x: border_x,
@@ -347,6 +380,7 @@ impl<'a, 't> Context<'a, 't> {
             style: style.clone(),
             marker,
             content,
+            floats: floated,
             positioned,
         }
     }

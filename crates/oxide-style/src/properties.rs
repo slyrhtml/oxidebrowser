@@ -297,6 +297,8 @@ fn copy(name: &str, from: &ComputedStyle, to: &mut ComputedStyle) {
         "min-height" => to.min_height = from.min_height,
         "max-height" => to.max_height = from.max_height,
         "position" => to.position = from.position,
+        "float" => to.float = from.float,
+        "clear" => to.clear = from.clear,
         "top" => to.offsets.top = from.offsets.top,
         "right" => to.offsets.right = from.offsets.right,
         "bottom" => to.offsets.bottom = from.offsets.bottom,
@@ -386,8 +388,10 @@ fn set(style: &mut ComputedStyle, name: &str, value: &[Token], context: Context<
         "display" => {
             style.display = match word? {
                 "none" => Display::None,
-                "inline" | "inline-block" | "inline-flex" | "inline-grid" | "contents"
-                | "table-cell" | "inline-table" => Display::Inline,
+                "inline" | "contents" | "table-cell" => Display::Inline,
+                "inline-block" | "inline-flex" | "inline-grid" | "inline-table" => {
+                    Display::InlineBlock
+                }
                 "list-item" => Display::ListItem,
                 // Flex, grid and tables are laid out as blocks for now.
                 "block" | "flex" | "grid" | "flow-root" | "table" | "table-row"
@@ -521,6 +525,23 @@ fn set(style: &mut ComputedStyle, name: &str, value: &[Token], context: Context<
         "max-width" => style.max_width = size()?,
         "min-height" => style.min_height = size()?,
         "max-height" => style.max_height = size()?,
+        "float" => {
+            style.float = match word? {
+                "left" | "inline-start" => Float::Left,
+                "right" | "inline-end" => Float::Right,
+                "none" => Float::None,
+                _ => return None,
+            }
+        }
+        "clear" => {
+            style.clear = match word? {
+                "left" | "inline-start" => Clear::Left,
+                "right" | "inline-end" => Clear::Right,
+                "both" => Clear::Both,
+                "none" => Clear::None,
+                _ => return None,
+            }
+        }
         "position" => {
             style.position = match word? {
                 "static" => Position::Static,

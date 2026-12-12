@@ -15,8 +15,8 @@ use oxide_css::{Declaration, MediaContext, Selector, Stylesheet, Token, parse_de
 use oxide_dom::{Document, NodeId};
 
 pub use computed::{
-    Border, ComputedStyle, CustomProperties, Decoration, Display, Edges, FontFamily, LineHeight,
-    ListStyle, Overflow, Position, TextAlign, TextTransform, WhiteSpace,
+    Border, Clear, ComputedStyle, CustomProperties, Decoration, Display, Edges, Float, FontFamily,
+    LineHeight, ListStyle, Overflow, Position, TextAlign, TextTransform, WhiteSpace,
 };
 pub use matching::matches;
 pub use values::{Color, Length};
@@ -177,6 +177,13 @@ fn hints(doc: &Document, node: NodeId) -> Vec<Declaration> {
         "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "td" | "th" | "tr" => {
             hint("text-align", element.attr("align"));
         }
+        "img" | "table" => hint("float", element.attr("align")),
+        "br" => hint(
+            "clear",
+            element
+                .attr("clear")
+                .map(|v| if v == "all" { "both" } else { v }),
+        ),
         _ => {}
     }
     if css.is_empty() {
@@ -285,8 +292,13 @@ fn compute(declarations: &[&Declaration], context: Context<'_>) -> ComputedStyle
             }
         }
     }
-    // A box out of flow is block level whatever it was.
-    if style.out_of_flow() && style.display == Display::Inline {
+    // A box out of flow or floated is block level whatever it was.
+    if style.out_of_flow() {
+        style.float = Float::None;
+    }
+    if (style.out_of_flow() || style.float != Float::None)
+        && matches!(style.display, Display::Inline | Display::InlineBlock)
+    {
         style.display = Display::Block;
     }
     style

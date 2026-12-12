@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Floats and inline-block</title>
+<style>
+  body { font-family: sans-serif; margin: 16px 24px; }
+  h2 { font-size: 1.1em; margin: 20px 0 8px; clear: both; }
+  .figure { float: right; width: 180px; height: 110px; margin: 0 0 8px 16px;
+            background: #d6eaf8; border: 1px solid #5499c7; padding: 6px; }
+  .drop { float: left; font-size: 3em; line-height: 1; margin-right: 6px; }
+  nav { background: #222; padding: 0 8px; overflow: hidden; }
+  nav a { float: left; color: white; padding: 8px 14px; text-decoration: none; }
+  nav a.right { float: right; }
+  .tag { display: inline-block; padding: 2px 10px; margin: 2px; background: #eee;
+         border: 1px solid #aaa; border-radius: 10px; }
+  .card { display: inline-block; width: 140px; padding: 8px; margin: 4px; background: #fdebd0; }
+  .media img, .media .icon { float: left; width: 48px; height: 48px; background: #82e0aa;
+                             margin-right: 10px; }
+  .media .body { overflow: hidden; background: #f4f4f4; padding: 4px; }
+</style>
+<nav><a href="index.html">Home</a><a href="second.html">Second</a><a class="right" href="#end">Jump to end</a></nav>
+<h2>A figure floated right, with text flowing around it</h2>
+<div class="figure">A floated box. The paragraph beside it wraps in the space that is left, and takes the full width once it is below.</div>
+<p><span class="drop">T</span>ext flows around floats. It keeps flowing for long enough to pass the bottom edge of the figure on the right, so the last lines of this paragraph should be as wide as the page. Words that follow are only here to make the paragraph tall enough for that to happen, and then a little taller still, so that the effect is easy to see at this window size.</p>
+<h2>inline-block in a line of text</h2>
+<p>Tags: <span class="tag">rust</span> <span class="tag">engine</span> <a class="tag" href="second.html">a link tag</a> <button>A button</button> and text after them.</p>
+<div class="card">First card with a few words that wrap inside it.</div>
+<div class="card">Second card.</div>
+<div class="card">Third card, a little longer than the second one.</div>
+<h2>A floated icon beside a block with its own context</h2>
+<div class="media"><div class="icon"></div><div class="body">This block has overflow hidden, so it sits beside the icon as a column and does not wrap underneath it, even once its text is taller than the icon is. That is the old media object pattern.</div></div>
+<p id="end">The end.</p>

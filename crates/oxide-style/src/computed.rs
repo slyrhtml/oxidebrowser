@@ -9,7 +9,24 @@ pub enum Display {
     None,
     Block,
     Inline,
+    /// Placed in a line like a word, laid out inside like a block.
+    InlineBlock,
     ListItem,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Float {
+    None,
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Clear {
+    None,
+    Left,
+    Right,
+    Both,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,6 +200,8 @@ pub struct ComputedStyle {
     pub z_index: Option<i32>,
     pub overflow_x: Overflow,
     pub overflow_y: Overflow,
+    pub float: Float,
+    pub clear: Clear,
     /// True when `opacity` is zero. Partial opacity is not supported.
     pub transparent: bool,
 }
@@ -221,6 +240,8 @@ impl ComputedStyle {
             z_index: None,
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
+            float: Float::None,
+            clear: Clear::None,
             transparent: false,
         }
     }
@@ -256,6 +277,15 @@ impl ComputedStyle {
     /// Whether the box is taken out of normal flow.
     pub fn out_of_flow(&self) -> bool {
         matches!(self.position, Position::Absolute | Position::Fixed)
+    }
+
+    /// Whether what is inside is laid out apart from what is around: floats do
+    /// not cross its edges and margins do not collapse through them.
+    pub fn establishes_context(&self) -> bool {
+        self.out_of_flow()
+            || self.clips()
+            || self.float != Float::None
+            || self.display == Display::InlineBlock
     }
 
     /// Whether content outside the box is cut off.

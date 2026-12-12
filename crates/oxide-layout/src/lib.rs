@@ -2,12 +2,13 @@
 //!
 //! Coordinates are CSS pixels from the top left of the document. Supported:
 //! block flow with margin collapsing between siblings and with parents, the box
-//! model, auto margins, size limits, line breaking, list markers and relative,
-//! absolute and fixed positioning. Flexbox, grid, tables and floats are not
-//! implemented.
+//! model, auto margins, size limits, line breaking, list markers, floats,
+//! `inline-block`, and relative, absolute and fixed positioning. Flexbox, grid
+//! and tables are not implemented.
 
 mod block;
 mod boxes;
+mod floats;
 mod inline;
 mod intrinsic;
 mod positioned;
@@ -83,10 +84,12 @@ pub struct TextRun {
     pub link: Option<NodeId>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub struct Line {
     pub rect: Rect,
     pub runs: Vec<TextRun>,
+    /// `inline-block` boxes placed in the line.
+    pub boxes: Vec<BoxFragment>,
 }
 
 #[derive(Debug)]
@@ -105,6 +108,8 @@ pub struct BoxFragment {
     pub style: Arc<ComputedStyle>,
     pub marker: Option<TextRun>,
     pub content: Content,
+    /// Floats taken out of this box's content.
+    pub floats: Vec<BoxFragment>,
     /// Absolutely and fixed positioned boxes placed against this one.
     pub positioned: Vec<BoxFragment>,
 }
@@ -132,10 +137,13 @@ impl BoxFragment {
                         run.x += dx;
                         run.baseline += dy;
                     }
+                    for child in &mut line.boxes {
+                        child.translate(dx, dy);
+                    }
                 }
             }
         }
-        for child in &mut self.positioned {
+        for child in self.floats.iter_mut().chain(&mut self.positioned) {
             child.translate(dx, dy);
         }
     }

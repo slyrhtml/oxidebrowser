@@ -27,10 +27,12 @@ fn find(fragment: &BoxFragment, node: NodeId) -> Option<&BoxFragment> {
     if fragment.node == Some(node) {
         return Some(fragment);
     }
-    match &fragment.content {
-        Content::Boxes(children) => children.iter().find_map(|c| find(c, node)),
-        Content::Lines(_) => None,
-    }
+    let held = fragment.floats.iter().chain(&fragment.positioned);
+    let inside: Vec<&BoxFragment> = match &fragment.content {
+        Content::Boxes(children) => children.iter().chain(held).collect(),
+        Content::Lines(lines) => lines.iter().flat_map(|l| &l.boxes).chain(held).collect(),
+    };
+    inside.into_iter().find_map(|c| find(c, node))
 }
 
 fn rect((doc, layout): &(Document, Layout), id: &str) -> Rect {
@@ -38,17 +40,17 @@ fn rect((doc, layout): &(Document, Layout), id: &str) -> Rect {
     find(layout.root.as_ref().unwrap(), node).unwrap().rect
 }
 
-fn all_lines(fragment: &BoxFragment, out: &mut Vec<Line>) {
+fn all_lines_ref<'a>(fragment: &'a BoxFragment, out: &mut Vec<&'a Line>) {
     match &fragment.content {
-        Content::Boxes(children) => children.iter().for_each(|c| all_lines(c, out)),
-        Content::Lines(lines) => out.extend(lines.iter().cloned()),
+        Content::Boxes(children) => children.iter().for_each(|c| all_lines_ref(c, out)),
+        Content::Lines(lines) => out.extend(lines),
     }
 }
 
 /// The text of each line, runs joined.
 fn text(result: &(Document, Layout)) -> Vec<String> {
     let mut lines = Vec::new();
-    all_lines(result.1.root.as_ref().unwrap(), &mut lines);
+    all_lines_ref(result.1.root.as_ref().unwrap(), &mut lines);
     lines
         .iter()
         .map(|l| l.runs.iter().map(|r| r.text.as_str()).collect())
@@ -142,7 +144,7 @@ fn breaks_and_inline_padding() {
     );
     assert_eq!(text(&result), ["a", "b cd"]);
     let mut lines = Vec::new();
-    all_lines(result.1.root.as_ref().unwrap(), &mut lines);
+    all_lines_ref(result.1.root.as_ref().unwrap(), &mut lines);
     let xs: Vec<f32> = lines[1].runs.iter().map(|r| r.x).collect();
     assert_eq!(xs, [0.0, 20.0, 35.0]);
 }
@@ -154,7 +156,7 @@ fn alignment() {
         "<div id=c>abcd</div><div id=r>abcd</div>",
     );
     let mut lines = Vec::new();
-    all_lines(result.1.root.as_ref().unwrap(), &mut lines);
+    all_lines_ref(result.1.root.as_ref().unwrap(), &mut lines);
     assert_eq!(lines[0].runs[0].x, 190.0);
     assert_eq!(lines[1].runs[0].x, 380.0);
 }
@@ -175,7 +177,7 @@ fn links_and_list_markers() {
     );
     let (doc, layout) = &result;
     let mut lines = Vec::new();
-    all_lines(layout.root.as_ref().unwrap(), &mut lines);
+    all_lines_ref(layout.root.as_ref().unwrap(), &mut lines);
     let link = doc.elements_by_tag("a").next();
     assert_eq!(lines[0].runs[0].link, link);
     assert_eq!(lines[0].runs[1].link, None);
@@ -197,4 +199,68 @@ fn deeply_nested_input_fits_a_small_stack() {
     let html = format!("{}x", "<div><span>".repeat(5_000));
     let result = run("", &html);
     assert!(result.1.root.is_some());
+}
+
+#[test]
+fn text_flows_around_floats() {
+    // 100px holds 20 characters, 70px beside the float holds 14.
+    let result = run(
+        "div { width: 100px } #f { float: left; width: 30px; height: 15px }",
+        "<div><span id=f></span>aaaa bbbb cccc dddd eeee ffff gggg</div>",
+    );
+    assert_eq!(text(&result), ["aaaa bbbb cccc", "dddd eeee ffff", "gggg"]);
+    let mut lines = Vec::new();
+    all_lines_ref(result.1.root.as_ref().unwrap(), &mut lines);
+    let xs: Vec<f32> = lines.iter().map(|l| l.rect.x).collect();
+    // The third line starts below the float.
+    assert_eq!(xs, [30.0, 30.0, 0.0]);
+}
+
+#[test]
+fn floats_stack_wrap_and_clear() {
+    let result = run(
+        "body { width: 100px } div { height: 10px }
+         .l { float: left; width: 40px } #r { float: right; width: 20px }
+         #c { clear: both }",
+        "<div class=l id=a></div><div class=l id=b></div><div id=r></div>\
+         <div class=l id=d></div><div id=c></div>",
+    );
+    assert_eq!(rect(&result, "a").x, 0.0);
+    assert_eq!(rect(&result, "b").x, 40.0);
+    assert_eq!(rect(&result, "r").x, 80.0);
+    // No room beside them for another 40px.
+    assert_eq!((rect(&result, "d").x, rect(&result, "d").y), (0.0, 10.0));
+    assert_eq!(rect(&result, "c").y, 20.0);
+}
+
+#[test]
+fn a_box_with_its_own_context_contains_and_avoids_floats() {
+    let result = run(
+        "body { width: 100px } #f { float: left; width: 30px; height: 40px }
+         #beside { overflow: hidden; height: 5px }
+         #outer { overflow: hidden } #g { float: right; width: 10px; height: 25px }",
+        "<div id=f></div><div id=beside></div><div style='clear:both'></div>\
+         <div id=outer><div id=g></div></div>",
+    );
+    assert_eq!(rect(&result, "beside").x, 30.0);
+    assert_eq!(rect(&result, "beside").width, 70.0);
+    assert_eq!(rect(&result, "outer").height, 25.0);
+}
+
+#[test]
+fn inline_blocks_shrink_to_fit_and_sit_in_lines() {
+    let result = run(
+        "body { width: 100px } span { display: inline-block; padding: 0 5px }
+         #tall { height: 30px; vertical-align: baseline }",
+        "<div id=line>ab <span id=a>cd</span> <span id=tall>efg</span> \
+         <span id=wrapped>a long inline block that wraps inside itself</span></div>",
+    );
+    let a = rect(&result, "a");
+    assert_eq!((a.x, a.width), (15.0, 20.0));
+    let tall = rect(&result, "tall");
+    assert_eq!((tall.x, tall.width, tall.height), (40.0, 25.0, 30.0));
+    let wrapped = rect(&result, "wrapped");
+    // Its padding comes out of the 100px available.
+    assert_eq!((wrapped.x, wrapped.width), (0.0, 100.0));
+    assert!(wrapped.height > 10.0);
 }
