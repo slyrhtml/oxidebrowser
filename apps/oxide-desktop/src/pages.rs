@@ -7,7 +7,7 @@ use oxide_gpu::TextEngine;
 
 use crate::{
     browser::Browser,
-    loader::{Loader, Waker},
+    loader::{Loader, Outcome, Waker},
     tabs::{NEW_TAB_URL, TabId},
 };
 
@@ -25,6 +25,8 @@ pub struct PageState {
     url: String,
     generation: u64,
     pub loading: bool,
+    /// The page is shown but its images are still on the way.
+    awaiting_images: bool,
     /// Kept on screen while its replacement loads.
     pub page: Option<Box<Page>>,
     pub error: Option<String>,
@@ -78,7 +80,7 @@ impl Pages {
     }
 
     pub fn loading(&self) -> bool {
-        self.states.values().any(|s| s.loading)
+        self.states.values().any(|s| s.loading || s.awaiting_images)
     }
 
     /// Brings page states in line with the tabs, starting loads as needed.
@@ -143,6 +145,7 @@ impl Pages {
         state.generation = self.generation;
         state.error = None;
         state.loading = true;
+        state.awaiting_images = false;
         if let Err(error) = self.loader.load(tab, self.generation, request) {
             state.loading = false;
             state.error = Some(error);
@@ -158,12 +161,25 @@ impl Pages {
             if state.generation != loaded.generation {
                 continue;
             }
+            let (result, more) = match loaded.result {
+                Outcome::Page { page, more } => (page, more),
+                Outcome::Images(images) => {
+                    state.awaiting_images = false;
+                    if let Some(page) = &mut state.page {
+                        page.add_images(images);
+                        // Lay out again, keeping the scroll position.
+                        state.rendered = None;
+                    }
+                    continue;
+                }
+            };
             state.loading = false;
+            state.awaiting_images = more;
             state.rendered = None;
             state.scroll = [0.0, 0.0];
             state.offsets.clear();
             browser.titles.remove(&loaded.tab);
-            match loaded.result {
+            match result {
                 Ok(page) => {
                     for note in &page.notes {
                         tracing::info!(url = %page.url, "{note}");

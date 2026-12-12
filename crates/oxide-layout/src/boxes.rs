@@ -6,7 +6,7 @@ use std::sync::Arc;
 use oxide_dom::{Document, Element, NodeData, NodeId};
 use oxide_style::{Color, ComputedStyle, Display, Float, Length, ListStyle, StyleTree};
 
-use crate::table;
+use crate::{ImageSizes, table};
 
 #[derive(Debug)]
 pub(crate) struct LayoutBox {
@@ -22,6 +22,8 @@ pub(crate) struct LayoutBox {
 pub(crate) enum BoxContent {
     Blocks(Vec<LayoutBox>),
     Inline(Vec<InlineItem>),
+    /// An image, with its own size if that is known.
+    Replaced(Option<(f32, f32)>),
 }
 
 /// What inline content carries down from its ancestors.
@@ -49,10 +51,15 @@ pub(crate) enum InlineItem {
 struct Builder<'a> {
     doc: &'a Document,
     styles: &'a StyleTree,
+    images: &'a ImageSizes,
 }
 
-pub(crate) fn build(doc: &Document, styles: &StyleTree) -> Option<LayoutBox> {
-    let builder = Builder { doc, styles };
+pub(crate) fn build(doc: &Document, styles: &StyleTree, images: &ImageSizes) -> Option<LayoutBox> {
+    let builder = Builder {
+        doc,
+        styles,
+        images,
+    };
     let root = doc
         .children(doc.root())
         .iter()
@@ -95,6 +102,17 @@ impl Builder<'_> {
         (element.id().is_some() || named).then_some(node)
     }
 
+    /// For an image that gets a box of its own, its natural size if known. One
+    /// that has not loaded needs both sizes given, or its text is shown.
+    fn replaced(&self, node: NodeId, style: &ComputedStyle) -> Option<Option<(f32, f32)>> {
+        if self.doc.tag(node) != Some("img") {
+            return None;
+        }
+        let natural = self.images.get(&node).copied();
+        let sized = style.width.is_some() && style.height.is_some();
+        (natural.is_some() || sized).then_some(natural)
+    }
+
     fn block(
         &self,
         node: NodeId,
@@ -133,6 +151,10 @@ impl Builder<'_> {
                 .clamp(1, most)
         };
         let cell_span = (covers("colspan", 100), covers("rowspan", 1000));
+        let content = match self.replaced(node, &style) {
+            Some(natural) => BoxContent::Replaced(natural),
+            None => content,
+        };
         let mut built = LayoutBox {
             node: Some(node),
             style,
@@ -170,7 +192,9 @@ impl Builder<'_> {
                         background: Color::TRANSPARENT,
                         link: span.link,
                     };
-                    if let Some(content) = replacement(element, &replaced) {
+                    if let Some(content) = replacement(element, &replaced)
+                        && !matches!(item.content, BoxContent::Replaced(_))
+                    {
                         item.content = BoxContent::Inline(content);
                     }
                     items.push(item);
@@ -248,7 +272,9 @@ impl Builder<'_> {
             });
             return;
         }
-        if style.display.is_atomic() {
+        // An image in a line is a box in it, like an `inline-block`.
+        let image = style.display == Display::Inline && self.replaced(node, &style).is_some();
+        if style.display.is_atomic() || image {
             if let Some(anchor) = self.anchor_of(node) {
                 pending.items.push(InlineItem::Anchor(anchor));
             }

@@ -4,10 +4,11 @@
 use oxide_style::{ComputedStyle, FlexDirection, FlexWrap, Float, Length};
 
 use crate::{
-    block::{Context, padding},
+    block::{Containing, Context, padding},
     boxes::{BoxContent, LayoutBox},
     floats::Floats,
     inline,
+    replaced::{self, replaced_size},
 };
 
 impl<'t> Context<'_, 't> {
@@ -22,6 +23,7 @@ impl<'t> Context<'_, 't> {
         // Floats around the box do not change what it asks for.
         self.floats.push(Floats::default());
         let widths = match &node.content {
+            BoxContent::Replaced(natural) => replaced::widths(&node.style, *natural),
             BoxContent::Inline(items) => inline::widths(self, items, &node.style),
             BoxContent::Blocks(children) if node.style.display.is_table() => {
                 self.table_widths(&node.style, children)
@@ -92,6 +94,13 @@ impl<'t> Context<'_, 't> {
     /// `containing` wide.
     pub(crate) fn shrink_to_fit(&mut self, node: &'t LayoutBox, containing: f32) -> f32 {
         let style = &node.style;
+        if let BoxContent::Replaced(natural) = node.content {
+            let containing = Containing {
+                width: containing,
+                height: None,
+            };
+            return replaced_size(style, natural, containing, (None, None)).0;
+        }
         let border = style.border_width();
         let padding = padding(style, containing);
         let sides = border.left + border.right + padding.left + padding.right;

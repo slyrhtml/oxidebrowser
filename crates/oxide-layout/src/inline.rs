@@ -34,6 +34,7 @@ struct Atom {
 /// The baseline of the last line of text in a box.
 fn last_baseline(fragment: &BoxFragment) -> Option<f32> {
     match &fragment.content {
+        Content::Replaced => None,
         Content::Boxes(children) => children.iter().rev().find_map(last_baseline),
         Content::Lines(lines) => lines
             .iter()

@@ -2,18 +2,22 @@
 //!
 //! Boxes are instanced quads with rounded corners; text is shaped by
 //! cosmic-text and drawn from a glyph atlas. The list is drawn in batches, each
-//! its boxes and then its text. A new batch starts when the clip changes, or
-//! when a box has to cover text already in the batch.
+//! its boxes, then its images, then its text. A new batch starts when the clip
+//! changes, or when something has to cover text or an image already in it.
 
+mod images;
 mod quads;
 mod text;
 
 use std::ops::Range;
 
 use oxide_layout::Rect;
-use oxide_paint::{DisplayItem, DisplayList, FrameKind, Placement, ScrollOffsets, intersect};
+use oxide_paint::{
+    Bitmap, DisplayItem, DisplayList, FrameKind, Placement, ScrollOffsets, intersect,
+};
 use oxide_style::Color;
 
+use images::ImagePainter;
 use quads::{Quad, Quads};
 use text::TextPainter;
 
@@ -56,6 +60,7 @@ impl PageView {
 pub struct PageRenderer {
     quads: Quads,
     text: TextPainter,
+    images: ImagePainter,
     batches: Vec<Batch>,
 }
 
@@ -64,6 +69,7 @@ struct Batch {
     /// In whole physical pixels.
     scissor: [u32; 4],
     quads: Range<u32>,
+    images: Range<u32>,
 }
 
 /// Builds the batches from a display list.
@@ -76,7 +82,9 @@ struct Batcher<'a> {
     /// The text of each finished or current batch.
     runs: Vec<Vec<text::Run<'a>>>,
     batches: Vec<Batch>,
-    /// Areas covered by the current batch's text.
+    /// Where each image goes, in pixels.
+    images: Vec<([f32; 4], &'a Bitmap)>,
+    /// Areas covered by the current batch's text and images.
     covered: Vec<Rect>,
 }
 
@@ -101,9 +109,11 @@ impl<'a> Batcher<'a> {
         });
         if hides_text || self.batches.last().is_none_or(|b| b.scissor != scissor) {
             let at = self.quads.len() as u32;
+            let image = self.images.len() as u32;
             self.batches.push(Batch {
                 scissor,
                 quads: at..at,
+                images: image..image,
             });
             self.runs.push(Vec::new());
             self.covered.clear();
@@ -120,6 +130,19 @@ impl<'a> Batcher<'a> {
             .push(make(self.view.to_pixels(area), self.view.scale));
         if let Some(batch) = self.batches.last_mut() {
             batch.quads.end = self.quads.len() as u32;
+        }
+    }
+
+    fn image(&mut self, clip: Rect, area: Rect, bitmap: &'a Bitmap) {
+        if intersect(area, clip).is_none() {
+            return;
+        }
+        // Images draw after boxes, so one that covers text starts afresh.
+        self.batch(clip, Some(area));
+        self.images.push((self.view.to_pixels(area), bitmap));
+        self.covered.push(area);
+        if let Some(batch) = self.batches.last_mut() {
+            batch.images.end = self.images.len() as u32;
         }
     }
 
@@ -183,6 +206,9 @@ impl<'a> Batcher<'a> {
                     *colors,
                     *radius,
                 ),
+                DisplayItem::Image { rect, bitmap } => {
+                    self.image(clip, placement.apply(*rect), bitmap);
+                }
                 DisplayItem::Text {
                     x,
                     baseline,
@@ -269,6 +295,7 @@ impl PageRenderer {
         Self {
             quads: Quads::new(device, format),
             text: TextPainter::new(device, queue, format),
+            images: ImagePainter::new(device, format),
             batches: Vec::new(),
         }
     }
@@ -294,6 +321,7 @@ impl PageRenderer {
             quads: Vec::new(),
             runs: Vec::new(),
             batches: Vec::new(),
+            images: Vec::new(),
             covered: Vec::new(),
         };
         let [_, _, width, height] = batcher.scissor(visible);
@@ -304,6 +332,7 @@ impl PageRenderer {
             Quad::fill(pixels, list.canvas, 0.0)
         });
         batcher.add(list, offsets);
+        self.images.prepare(device, queue, &batcher.images, target);
 
         self.quads.prepare(device, queue, &batcher.quads, target);
         self.text.prepare(
@@ -327,6 +356,7 @@ impl PageRenderer {
             }
             pass.set_scissor_rect(x, y, width, height);
             self.quads.render(pass, batch.quads.clone());
+            self.images.render(pass, batch.images.clone());
             self.text.render(pass, index)?;
         }
         Ok(())
@@ -335,6 +365,7 @@ impl PageRenderer {
     /// Frees glyphs that the last frame did not use.
     pub fn trim(&mut self) {
         self.text.trim();
+        self.images.trim();
     }
 }
 

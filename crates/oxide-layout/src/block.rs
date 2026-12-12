@@ -12,6 +12,7 @@ use crate::{
     floats::Floats,
     inline,
     positioned::Deferred,
+    replaced::replaced_size,
 };
 
 /// A set of adjoining margins: the largest positive plus the most negative.
@@ -199,6 +200,16 @@ impl<'a, 't> Context<'a, 't> {
         // A table is as wide as its columns ask.
         let columns = (forced.width.is_none() && style.display.is_table())
             .then(|| self.table_width(node, containing.width));
+        // An image brings its own size, in proportion unless both are set.
+        let image = match node.content {
+            BoxContent::Replaced(natural) => Some(replaced_size(
+                style,
+                natural,
+                containing,
+                (forced.width, forced.height),
+            )),
+            _ => None,
+        };
         let available = containing.width - left.unwrap_or(0.0) - right.unwrap_or(0.0) - sides;
         let mut width = style.width.map_or(available, content_of);
         let mut constrained = style.width.is_some();
@@ -214,8 +225,13 @@ impl<'a, 't> Context<'a, 't> {
             width = min;
             constrained = true;
         }
-        constrained |= columns.is_some();
-        let width = forced.width.or(columns).unwrap_or(width).max(0.0);
+        constrained |= columns.is_some() || image.is_some();
+        let width = forced
+            .width
+            .or(columns)
+            .or(image.map(|size| size.0))
+            .unwrap_or(width)
+            .max(0.0);
         // Auto margins share the space a constrained box leaves over.
         let spare = (containing.width - width - sides).max(0.0);
         let left = match (left, right) {
@@ -241,7 +257,10 @@ impl<'a, 't> Context<'a, 't> {
                 .map_or(height, |max| height.min(max))
                 .max(definite(style.min_height).unwrap_or(0.0))
         };
-        let declared_height = forced.height.or_else(|| definite(style.height));
+        let declared_height = forced
+            .height
+            .or(image.map(|size| size.1))
+            .or_else(|| definite(style.height));
         let inner = Containing {
             width,
             height: declared_height.map(limit),
@@ -265,6 +284,7 @@ impl<'a, 't> Context<'a, 't> {
         let mut floated = Vec::new();
 
         let (content, content_height) = match &node.content {
+            BoxContent::Replaced(_) => (Content::Replaced, 0.0),
             BoxContent::Inline(items) => {
                 let area = Rect {
                     x: content_x,

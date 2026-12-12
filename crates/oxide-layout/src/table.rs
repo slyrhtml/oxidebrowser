@@ -42,7 +42,7 @@ struct Grid<'t> {
 fn boxes(node: &LayoutBox) -> &[LayoutBox] {
     match &node.content {
         BoxContent::Blocks(children) => children,
-        BoxContent::Inline(_) => &[],
+        BoxContent::Inline(_) | BoxContent::Replaced(_) => &[],
     }
 }
 

@@ -18,8 +18,14 @@ fn run(css: &str, html: &str) -> (Document, DisplayList) {
     let base = "body { margin: 0; font-size: 10px; line-height: 1 }";
     let sheets = [Stylesheet::parse(base), Stylesheet::parse(css)];
     let styles = style_document(&doc, &sheets, &MediaContext::default());
-    let layout = oxide_layout::layout(&doc, &styles, (400.0, 300.0), &mut Fixed);
-    let list = paint(&doc, &styles, &layout);
+    let layout = oxide_layout::layout(
+        &doc,
+        &styles,
+        (400.0, 300.0),
+        &Default::default(),
+        &mut Fixed,
+    );
+    let list = paint(&doc, &styles, &layout, &Images::new());
     (doc, list)
 }
 

@@ -8,7 +8,7 @@ Status words: **implemented**, **partial**, **planned**, **unsupported**.
 | Character encodings | implemented via `encoding_rs`: BOM, HTTP charset, `<meta>` prescan |
 | HTML parsing | partial, see below |
 | CSS parsing and cascade | partial, see below |
-| Layout | partial: block flow, inline text, lists, floats, flexbox, tables, positioning, overflow; see below |
+| Layout | partial: block flow, inline text, lists, floats, flexbox, tables, images, positioning, overflow; see below |
 | Networking | partial: HTTP/1.1, HTTPS, `file:`, `data:`; no cookies or cache |
 | JavaScript | unsupported |
 | Web APIs | unsupported |
@@ -80,7 +80,12 @@ Overflow: `hidden` and `clip` cut content off. `auto` and `scroll` boxes scroll
 with the wheel, but not with the keyboard, and fragment links do not scroll
 them. Clipping ignores rounded corners. Overflow on `html` and `body` is ignored.
 
-Images show their `alt` text and inputs their value, both in brackets. Rounded
+Images: PNG, JPEG, the first frame of GIF, and WebP, with intrinsic sizing,
+aspect ratio and size limits. They load after the page is shown, at most 200 per
+page and 256 MiB of pixels, and are scaled down past 4096 pixels. SVG, AVIF,
+background images, `object-fit`, masks and `<picture>` sources are not
+supported; an image that cannot be shown shows its `alt` text. Inputs show
+their value in brackets. Rounded
 borders use one width and color. Dashed and dotted borders draw solid. There is
 no justification, bidirectional paragraph layout, or selection and copy.
 

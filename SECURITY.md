@@ -23,9 +23,12 @@ never reach privileged browser capabilities.
 - A test blocks known engine and webview crates.
 - TLS through `rustls`, with certificates checked by the operating system.
 - Web pages cannot open or load local files; HTTPS pages cannot load HTTP
-  stylesheets.
+  stylesheets or images.
 - Limits on resource size, nesting depth, attributes, selector length, `var()`
-  expansion and queued loads. No scripts run.
+  expansion, queued loads, and image count, dimensions and memory. No scripts
+  run.
+- Images are decoded by pure-Rust decoders, inside the browser process. A panic
+  in one costs only that image.
 - A panic while loading a page is caught and reported. A panic during layout or
   drawing still ends the browser.
 

@@ -1,13 +1,15 @@
 //! Turns a layout into a flat list of drawing commands, in painting order.
 
+mod bitmap;
 mod frames;
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use oxide_dom::{Document, NodeId};
 use oxide_layout::{BoxFragment, Content, Font, Layout, Rect, TextRun};
 use oxide_style::{Color, Edges, Position, StyleTree};
 
+pub use bitmap::{Bitmap, Images};
 pub use frames::{Frame, FrameKind, Hit, Placement, ScrollOffsets, intersect};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -31,6 +33,8 @@ pub enum DisplayItem {
         font: Font,
         color: Color,
     },
+    /// An image stretched to fill `rect`.
+    Image { rect: Rect, bitmap: Arc<Bitmap> },
     /// The items that follow belong to this frame, or to none.
     Frame(Option<usize>),
     /// Where the scroll position of a scroll frame should be shown.
@@ -51,7 +55,7 @@ pub struct DisplayList {
     pub height: f32,
 }
 
-pub fn paint(doc: &Document, styles: &StyleTree, layout: &Layout) -> DisplayList {
+pub fn paint(doc: &Document, styles: &StyleTree, layout: &Layout, images: &Images) -> DisplayList {
     // The page background comes from <html>, or failing that <body>, and fills
     // the canvas instead of the element's own box.
     let root = layout.root.as_ref().and_then(|r| r.node);
@@ -71,6 +75,7 @@ pub fn paint(doc: &Document, styles: &StyleTree, layout: &Layout) -> DisplayList
 
     let mut painter = Painter {
         doc,
+        images,
         list: DisplayList {
             canvas: canvas.map_or(Color::WHITE, |c| c.1),
             items: Vec::new(),
@@ -106,6 +111,7 @@ impl Entry<'_> {
 
 struct Painter<'a> {
     doc: &'a Document,
+    images: &'a Images,
     list: DisplayList,
     canvas_owner: Option<NodeId>,
     viewport_elements: [Option<NodeId>; 2],
@@ -123,6 +129,7 @@ fn positioned(fragment: &BoxFragment) -> bool {
 /// Every box directly inside another, however it is held.
 fn inside(fragment: &BoxFragment) -> impl Iterator<Item = &BoxFragment> {
     let (blocks, lines) = match &fragment.content {
+        Content::Replaced => (&[][..], &[][..]),
         Content::Boxes(children) => (children.as_slice(), &[][..]),
         Content::Lines(lines) => (&[][..], lines.as_slice()),
     };
@@ -327,7 +334,7 @@ impl<'a> Painter<'a> {
             return;
         }
         let owns_canvas = fragment.node.is_some() && fragment.node == self.canvas_owner;
-        if !owns_canvas {
+        if !owns_canvas && !style.masked {
             self.rect(fragment.rect, style.background, style.border_radius);
         }
         self.border(fragment);
@@ -409,6 +416,7 @@ impl<'a> Painter<'a> {
         }
         let inner = self.content_frame(fragment, frame);
         match &fragment.content {
+            Content::Replaced => self.image(fragment, inner),
             Content::Boxes(children) => {
                 for child in children {
                     if !positioned(child) && !child.style.transparent {
@@ -445,6 +453,32 @@ impl<'a> Painter<'a> {
         {
             self.switch(frame);
             self.list.items.push(DisplayItem::ScrollIndicator(made));
+        }
+    }
+
+    fn image(&mut self, fragment: &BoxFragment, frame: Option<usize>) {
+        let style = &fragment.style;
+        let Some(bitmap) = fragment.node.and_then(|n| self.images.get(&n)) else {
+            return;
+        };
+        if !style.visible {
+            return;
+        }
+        // It fills the content box, inside the border and padding.
+        let border = style.border_width();
+        let pad = |length: oxide_style::Length| length.resolve(fragment.rect.width);
+        let left = border.left + pad(style.padding.left);
+        let top = border.top + pad(style.padding.top);
+        let rect = Rect {
+            x: fragment.rect.x + left,
+            y: fragment.rect.y + top,
+            width: fragment.rect.width - left - border.right - pad(style.padding.right),
+            height: fragment.rect.height - top - border.bottom - pad(style.padding.bottom),
+        };
+        if rect.width > 0.0 && rect.height > 0.0 {
+            self.switch(frame);
+            let bitmap = bitmap.clone();
+            self.list.items.push(DisplayItem::Image { rect, bitmap });
         }
     }
 

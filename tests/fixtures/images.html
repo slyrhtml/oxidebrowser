@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Images</title>
+<style>
+  body { font-family: sans-serif; margin: 16px 24px; }
+  h2 { font-size: 1.05em; margin: 18px 0 8px; }
+  img.fluid { max-width: 100%; height: auto; }
+  .row { display: flex; gap: 10px; align-items: flex-start; }
+  .row img { max-width: 100%; height: auto; }
+  .floated { float: right; margin: 0 0 6px 12px; border: 3px solid #999; padding: 3px; }
+  .badge { background: #222; }
+</style>
+<h2>Natural size, and one side given</h2>
+<p><img src="landscape.png" alt="a landscape"> <img src="landscape.png" width="160" alt="half size"></p>
+<h2>In a line of text, with transparency</h2>
+<p>A ring <img src="ring.png" width="24" height="24" alt="ring"> in a sentence, and on dark <span class="badge"><img class="badge" src="ring.png" width="32" alt="ring"></span> it keeps its hole.</p>
+<h2>Floated, with a border and padding</h2>
+<p><img class="floated" src="landscape.png" width="180" alt="floated">Text wraps around a floated image. The border and padding sit outside the picture, and the picture keeps its proportions. A little more text makes the paragraph long enough to pass below it, so that the wrapping can be seen.</p>
+<h2 style="clear: both">Shrinking to fit a flex row</h2>
+<div class="row"><img src="landscape.png" alt="one"><img src="landscape.png" alt="two"><img src="landscape.png" alt="three"></div>
+<h2>Too wide for the page, and missing</h2>
+<img class="fluid" src="landscape.png" width="2000" height="1125" alt="wide" style="max-width: 50%">
+<p>A missing file shows its text: <img src="nothing.png" alt="nothing here">, or an empty box when sized: <img src="nothing.png" width="40" height="20" alt="x"></p>

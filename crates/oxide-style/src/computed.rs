@@ -335,6 +335,9 @@ pub struct ComputedStyle {
     pub float: Float,
     pub clear: Clear,
     pub flex: FlexStyle,
+    /// Set by `mask-image`. Masks are not drawn, and painting the background
+    /// uncut would show a solid block where an icon should be.
+    pub masked: bool,
     pub vertical_align: VerticalAlign,
     /// True when `opacity` is zero. Partial opacity is not supported.
     pub transparent: bool,
@@ -377,6 +380,7 @@ impl ComputedStyle {
             float: Float::None,
             clear: Clear::None,
             flex: FlexStyle::default(),
+            masked: false,
             vertical_align: VerticalAlign::Baseline,
             border_collapse: false,
             border_spacing: (0.0, 0.0),

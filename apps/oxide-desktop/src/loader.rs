@@ -7,7 +7,7 @@ use std::{
     thread,
 };
 
-use oxide_engine::{Engine, Page, Request};
+use oxide_engine::{Engine, Images, Page, Request};
 
 use crate::tabs::TabId;
 
@@ -27,7 +27,17 @@ struct Job {
 pub struct Loaded {
     pub tab: TabId,
     pub generation: u64,
-    pub result: Result<Box<Page>, String>,
+    pub result: Outcome,
+}
+
+/// A load sends its page, and then its images if it has any.
+pub enum Outcome {
+    Page {
+        page: Result<Box<Page>, String>,
+        /// Whether images will follow.
+        more: bool,
+    },
+    Images(Images),
 }
 
 /// The newest generation asked for by each tab.
@@ -64,29 +74,48 @@ impl Loader {
                     let Ok(job) = job else {
                         break;
                     };
-                    let current = latest.lock().ok().and_then(|l| l.get(&job.tab).copied());
+                    let stale = || {
+                        let current = latest.lock().ok().and_then(|l| l.get(&job.tab).copied());
+                        current != Some(job.generation)
+                    };
                     // The tab has moved on or closed: do not fetch.
-                    if current != Some(job.generation) {
+                    if stale() {
                         continue;
                     }
+                    let send = |result| {
+                        let sent = done.send(Loaded {
+                            tab: job.tab,
+                            generation: job.generation,
+                            result,
+                        });
+                        wake();
+                        sent.is_ok()
+                    };
                     // A panic in page handling must not kill the worker.
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         engine.load(&job.request)
                     }));
-                    let result = match result {
+                    let page = match result {
                         Ok(Ok(page)) => Ok(Box::new(page)),
                         Ok(Err(error)) => Err(error.to_string()),
                         Err(_) => Err("Oxide failed while reading this page".to_owned()),
                     };
-                    let sent = done.send(Loaded {
-                        tab: job.tab,
-                        generation: job.generation,
-                        result,
-                    });
-                    if sent.is_err() {
+                    let wanted = page
+                        .as_ref()
+                        .map(|p| (p.url.clone(), p.image_requests()))
+                        .ok()
+                        .filter(|(_, requests)| !requests.is_empty());
+                    let more = wanted.is_some();
+                    if !send(Outcome::Page { page, more }) {
                         break;
                     }
-                    wake();
+                    // The page is on screen before its images are fetched.
+                    if let Some((url, requests)) = wanted {
+                        let images = engine.load_images(&url, &requests, &stale);
+                        if !stale() && !send(Outcome::Images(images)) {
+                            break;
+                        }
+                    }
                 }
             };
             if let Err(error) = thread::Builder::new()

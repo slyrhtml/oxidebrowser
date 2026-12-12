@@ -174,6 +174,7 @@ pub(crate) fn expand(name: &str, value: &[Token]) -> Vec<(String, Vec<Token>)> {
             .into_iter()
             .collect(),
         "text-decoration" => vec![one("text-decoration-line", value)],
+        "mask" | "-webkit-mask" | "-webkit-mask-image" => vec![one("mask-image", value)],
         "list-style" => vec![one("list-style-type", value)],
         "font" => font_shorthand(value, &parts, global),
         _ => vec![one(name, value)],
@@ -396,6 +397,7 @@ fn copy(name: &str, from: &ComputedStyle, to: &mut ComputedStyle) {
         "max-height" => to.max_height = from.max_height,
         "position" => to.position = from.position,
         "float" => to.float = from.float,
+        "mask-image" => to.masked = from.masked,
         "vertical-align" => to.vertical_align = from.vertical_align,
         "border-collapse" => to.border_collapse = from.border_collapse,
         "border-spacing" => to.border_spacing = from.border_spacing,
@@ -739,6 +741,7 @@ fn set(style: &mut ComputedStyle, name: &str, value: &[Token], context: Context<
             };
             style.border_spacing = (horizontal, vertical);
         }
+        "mask-image" => style.masked = word != Some("none"),
         "float" => {
             style.float = match word? {
                 "left" | "inline-start" => Float::Left,

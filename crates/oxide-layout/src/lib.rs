@@ -13,9 +13,10 @@ mod floats;
 mod inline;
 mod intrinsic;
 mod positioned;
+mod replaced;
 mod table;
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use oxide_dom::{Document, NodeId};
 use oxide_style::{Color, ComputedStyle, Decoration, FontFamily, StyleTree};
@@ -94,10 +95,15 @@ pub struct Line {
     pub boxes: Vec<BoxFragment>,
 }
 
+/// The natural width and height of each image that has loaded.
+pub type ImageSizes = HashMap<NodeId, (f32, f32)>;
+
 #[derive(Debug)]
 pub enum Content {
     Boxes(Vec<BoxFragment>),
     Lines(Vec<Line>),
+    /// The box is filled by an image.
+    Replaced,
 }
 
 /// A laid-out box.
@@ -131,6 +137,7 @@ impl BoxFragment {
             marker.baseline += dy;
         }
         match &mut self.content {
+            Content::Replaced => {}
             Content::Boxes(children) => {
                 for child in children {
                     child.translate(dx, dy);
@@ -169,10 +176,11 @@ pub fn layout(
     doc: &Document,
     styles: &StyleTree,
     viewport: (f32, f32),
+    images: &ImageSizes,
     measurer: &mut dyn TextMeasurer,
 ) -> Layout {
     let mut anchors = Vec::new();
-    let tree = boxes::build(doc, styles);
+    let tree = boxes::build(doc, styles, images);
     let root = tree.as_ref().map(|tree| {
         let viewport = (viewport.0.max(1.0), viewport.1.max(1.0));
         block::Context::new(measurer, &mut anchors, viewport).root(tree)

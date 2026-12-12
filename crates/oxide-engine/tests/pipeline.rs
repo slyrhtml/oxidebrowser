@@ -85,3 +85,30 @@ fn web_links_to_local_files_are_blocked() {
     let error = Engine::new().load(&request).map(|p| p.title).unwrap_err();
     assert!(error.to_string().contains("local files"), "{error}");
 }
+
+#[test]
+fn images_are_loaded_and_drawn_at_their_size() {
+    let engine = Engine::new();
+    let mut page = load("images.html");
+    let images = |page: &oxide_engine::Page| -> Vec<(f32, f32)> {
+        page.render(&MediaContext::default(), &mut Fixed)
+            .display
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                DisplayItem::Image { rect, .. } => Some((rect.width, rect.height)),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(images(&page).is_empty(), "nothing is drawn before loading");
+
+    let requests = page.image_requests();
+    assert_eq!(requests.len(), 3, "each address once");
+    page.add_images(engine.load_images(&page.url, &requests, &|| false));
+    let sizes = images(&page);
+    for expected in [(320.0, 180.0), (160.0, 90.0), (24.0, 24.0)] {
+        assert!(sizes.contains(&expected), "{expected:?} in {sizes:?}");
+    }
+    assert_eq!(sizes.len(), 9, "the missing ones are not drawn");
+}

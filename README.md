@@ -20,13 +20,14 @@ cargo test --workspace
   zoom and a settings panel
 - Loading over HTTP, HTTPS, `file:` and `data:`, on background threads
 - Oxide's own HTML parser, CSS cascade, block and inline layout and GPU painting
+- PNG, JPEG, GIF and WebP images
 - Flexbox, tables, floats, `inline-block`, relative, absolute and fixed positioning, `z-index`
   and scrolling boxes
 - Links, fragment links, scrolling by wheel, keyboard and scrollbar
 
 ## What does not
 
-No JavaScript, images, forms, grid, cookies,
+No JavaScript, SVG, forms, grid, cookies,
 persistence, find in page, or process isolation. Pages that depend on these look
 wrong. There is no search engine: type a full address. Some sites refuse
 unfamiliar browsers. See [COMPATIBILITY.md](COMPATIBILITY.md).

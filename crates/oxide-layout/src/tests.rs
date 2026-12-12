@@ -19,7 +19,13 @@ fn run(css: &str, html: &str) -> (Document, Layout) {
     let base = "body { margin: 0; font-size: 10px; line-height: 1 }";
     let sheets = [Stylesheet::parse(base), Stylesheet::parse(css)];
     let styles = style_document(&doc, &sheets, &MediaContext::default());
-    let result = layout(&doc, &styles, (400.0, 300.0), &mut Fixed);
+    let result = layout(
+        &doc,
+        &styles,
+        (400.0, 300.0),
+        &ImageSizes::new(),
+        &mut Fixed,
+    );
     (doc, result)
 }
 
@@ -29,6 +35,7 @@ fn find(fragment: &BoxFragment, node: NodeId) -> Option<&BoxFragment> {
     }
     let held = fragment.floats.iter().chain(&fragment.positioned);
     let inside: Vec<&BoxFragment> = match &fragment.content {
+        Content::Replaced => Vec::new(),
         Content::Boxes(children) => children.iter().chain(held).collect(),
         Content::Lines(lines) => lines.iter().flat_map(|l| &l.boxes).chain(held).collect(),
     };
@@ -44,6 +51,7 @@ fn all_lines_ref<'a>(fragment: &'a BoxFragment, out: &mut Vec<&'a Line>) {
     match &fragment.content {
         Content::Boxes(children) => children.iter().for_each(|c| all_lines_ref(c, out)),
         Content::Lines(lines) => out.extend(lines),
+        Content::Replaced => {}
     }
 }
 

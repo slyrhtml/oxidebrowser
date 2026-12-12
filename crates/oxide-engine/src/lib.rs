@@ -1,8 +1,11 @@
 //! Oxide Engine: loads a page and turns it into a display list.
 //!
-//! [`Engine::load`] blocks on the network and belongs on a worker thread.
+//! [`Engine::load`] and [`Engine::load_images`] block on the network and belong
+//! on a worker thread.
 //! [`Page::render`] is CPU work that depends on the viewport and fonts, and is
 //! run again when either changes. Nothing here depends on a window or GPU.
+
+mod images;
 
 use std::collections::HashMap;
 
@@ -10,10 +13,11 @@ use oxide_css::{MediaList, Stylesheet, tokenize};
 use oxide_dom::{Document, NodeId};
 use oxide_network::{Client, FetchError, Purpose, Response};
 
+pub use images::ImageRequest;
 pub use oxide_css::MediaContext;
 pub use oxide_layout::{Font, Rect, TextMeasurer};
 pub use oxide_network::Url;
-pub use oxide_paint::{DisplayItem, DisplayList, ScrollOffsets};
+pub use oxide_paint::{Bitmap, DisplayItem, DisplayList, Images, ScrollOffsets};
 pub use oxide_style::{Color, FontFamily};
 
 /// Most external stylesheets loaded for one page.
@@ -53,6 +57,7 @@ pub struct Page {
     document: Document,
     sheets: Vec<Stylesheet>,
     base: Url,
+    images: Images,
 }
 
 /// A page laid out for one viewport.
@@ -118,6 +123,17 @@ impl Engine {
         let mut page = parse_response(&response)?;
         self.load_stylesheets(&mut page);
         Ok(page)
+    }
+
+    /// Fetches and decodes a page's images, which [`Page::add_images`] then
+    /// takes. Stops early if `cancelled` returns true.
+    pub fn load_images(
+        &self,
+        page: &Url,
+        requests: &[ImageRequest],
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Images {
+        images::load(&self.client, page, requests, cancelled)
     }
 
     /// Collects `<style>` and `<link rel=stylesheet>` in document order.
@@ -252,7 +268,18 @@ impl Page {
             document,
             sheets,
             base,
+            images: Images::new(),
         }
+    }
+
+    /// The images to load for this page.
+    pub fn image_requests(&self) -> Vec<ImageRequest> {
+        images::requests(&self.document, &self.base)
+    }
+
+    /// Shows loaded images from the next [`render`](Self::render) on.
+    pub fn add_images(&mut self, images: Images) {
+        self.images.extend(images);
     }
 
     pub fn document(&self) -> &Document {
@@ -269,8 +296,13 @@ impl Page {
     pub fn render(&self, media: &MediaContext, measurer: &mut dyn TextMeasurer) -> Rendered {
         let styles = oxide_style::style_document(&self.document, &self.sheets, media);
         let viewport = (media.width, media.height);
-        let layout = oxide_layout::layout(&self.document, &styles, viewport, measurer);
-        let display = oxide_paint::paint(&self.document, &styles, &layout);
+        let sizes = self
+            .images
+            .iter()
+            .map(|(&node, image)| (node, (image.natural.0 as f32, image.natural.1 as f32)))
+            .collect();
+        let layout = oxide_layout::layout(&self.document, &styles, viewport, &sizes, measurer);
+        let display = oxide_paint::paint(&self.document, &styles, &layout, &self.images);
 
         let urls = display
             .hits
