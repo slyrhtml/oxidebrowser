@@ -8,8 +8,8 @@ Status words: **implemented**, **partial**, **planned**, **unsupported**.
 | Character encodings | implemented via `encoding_rs`: BOM, HTTP charset, `<meta>` prescan |
 | HTML parsing | partial, see below |
 | CSS parsing and cascade | partial, see below |
-| Layout | planned |
-| Networking | planned |
+| Layout | partial: block flow, inline text, lists; see below |
+| Networking | partial: HTTP/1.1, HTTPS, `file:`, `data:`; no cookies or cache |
 | JavaScript | unsupported |
 | Web APIs | unsupported |
 | Media, DRM | unsupported |
@@ -48,3 +48,21 @@ Computing a property does not mean it is drawn yet; that depends on layout.
 - **Unsupported:** flexbox and grid (laid out as blocks), tables, positioning,
   floats, overflow, transforms, transitions, animations, `calc()`, background
   images, `@import`, `@supports`, `@font-face`, `@keyframes`, CSS nesting.
+
+## Layout and painting
+
+Implemented: block flow with margin collapsing, the box model, auto margins,
+width limits, line breaking (spaces, hyphens, CJK), text alignment, preserved
+white space, list markers, backgrounds, borders, rounded corners, underline and
+line-through.
+
+Images show their `alt` text and inputs their value, both in brackets. Rounded
+borders use one width and color. Dashed and dotted borders draw solid. There is
+no justification, bidirectional paragraph layout, or selection and copy.
+
+## Networking
+
+GET only. Redirects, gzip, 30 second timeout, 10 MiB per resource, 32
+stylesheets per page. Web pages cannot link to or load `file:` URLs, and HTTPS
+pages cannot load HTTP stylesheets. No cookies, caching, HTTP/2, HTTP/3, CORS
+or CSP.

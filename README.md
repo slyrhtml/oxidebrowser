@@ -1,37 +1,49 @@
 # Oxide
 
 An independent web browser written in Rust, with its own engine. Early
-development: it cannot display web pages yet and is not safe for real browsing.
+development: it renders simple pages, breaks complex ones, and is **not safe
+for sensitive browsing**.
 
-## Build
+## Build and run
 
 ```sh
-./scripts/setup.sh
-cargo run -p oxide-desktop            # open the browser window
+./scripts/setup.sh                                        # once: git hooks
+cargo run --release -p oxide-desktop                      # open the browser
+cargo run --release -p oxide-desktop -- tests/fixtures/index.html example.com
+cargo run --release -p oxide-desktop -- --screenshot shot.png example.com
 cargo test --workspace
-cargo run -p oxide-desktop -- --screenshot shot.png --theme dark
 ```
 
 ## What works
 
-A native window with tabs, per-tab history, an address bar, light and dark
-themes and a settings panel. The page area is a placeholder: the engine is not
-connected yet, and nothing is fetched.
+- Native window with tabs, history, address bar, light and dark interface, page
+  zoom and a settings panel
+- Loading over HTTP, HTTPS, `file:` and `data:`, on background threads
+- Oxide's own HTML parser, CSS cascade, block and inline layout and GPU painting
+- Links, fragment links, scrolling by wheel, keyboard and scrollbar
+
+## What does not
+
+No JavaScript, images, forms, flexbox, grid, tables, positioning, cookies,
+persistence, find in page, or process isolation. Pages that depend on these look
+wrong. There is no search engine: type a full address. Some sites refuse
+unfamiliar browsers. See [COMPATIBILITY.md](COMPATIBILITY.md).
 
 | Shortcut (Cmd on macOS, Ctrl elsewhere) | Action |
 |---|---|
 | Cmd+T / Cmd+W | New tab / close tab |
-| Cmd+L | Focus the address bar |
+| Cmd+L / Cmd+R | Address bar / reload |
 | Cmd+[ / Cmd+] | Back / forward |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
 | Cmd+1 to Cmd+8 | Select tab |
+| Cmd + / − / 0 | Page zoom |
+| Cmd+click, middle click | Open link in a new tab |
+| Arrows, Space, Page Up/Down, Home, End | Scroll |
 | Cmd+, | Settings |
-
-Settings and history are lost when the window closes.
 
 ## Documentation
 
-[Architecture](ARCHITECTURE.md) · [Roadmap](ROADMAP.md) ·
+[Architecture](ARCHITECTURE.md) · [Engine](ENGINE.md) · [Roadmap](ROADMAP.md) ·
 [Compatibility](COMPATIBILITY.md) · [Security](SECURITY.md) ·
 [Performance](PERFORMANCE.md) · [Contributing](CONTRIBUTING.md)
 

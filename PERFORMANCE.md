@@ -1,6 +1,19 @@
 # Performance
 
-No benchmarks have been run. Nothing here is a claim of speed.
+No benchmarks have been run. Nothing here is a claim of speed, and nothing has
+been compared with another browser.
+
+## Single observations
+
+Release build, Apple M4 Pro, macOS 26.5, 2026-12-12. One run each, so treat
+them as rough sanity checks.
+
+| What | Observed |
+|---|---|
+| Window setup to first frame presented | 217 ms |
+| CPU time used between 4 s and 14 s after launch, one local page open | none measurable |
+| Resident memory, one local page open | about 100 MB |
+| Style, layout and paint of a long Wikipedia article | 127 ms |
 
 ## Requirements
 

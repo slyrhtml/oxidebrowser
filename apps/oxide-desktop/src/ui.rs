@@ -1,55 +1,302 @@
 //! One frame of the whole interface, shared by the window and screenshot mode.
 
-use crate::{browser::Browser, chrome::Chrome, tabs::NEW_TAB_URL, theme};
+use egui::{Align2, Color32, CursorIcon, FontId, Id, Key, Pos2, Rect, Sense, Vec2};
+use oxide_gpu::PageView;
+
+use crate::{
+    browser::{Action, Browser},
+    chrome::Chrome,
+    gpu::PageLayer,
+    loader::Waker,
+    pages::Pages,
+    tabs::NEW_TAB_URL,
+    theme,
+};
+
+/// Distance one arrow key press scrolls, in CSS pixels.
+const LINE_SCROLL: f32 = 40.0;
 
 /// The interface's state.
-#[derive(Default)]
 pub struct Ui {
     pub browser: Browser,
     pub chrome: Chrome,
+    pub pages: Pages,
+    /// Where the last frame wants the page drawn.
+    view: Option<PageView>,
 }
 
 impl Ui {
+    pub fn new(wake: Waker) -> Self {
+        Self {
+            browser: Browser::default(),
+            chrome: Chrome::default(),
+            pages: Pages::new(wake),
+            view: None,
+        }
+    }
+
     pub fn run(&mut self, ctx: &egui::Context, input: egui::RawInput) -> egui::FullOutput {
         ctx.set_theme(self.browser.settings.theme);
         theme::install(ctx, self.browser.settings.reduced_motion);
+        // Cmd +/- zooms the page, not the interface.
+        ctx.options_mut(|options| options.zoom_with_keyboard = false);
+        self.pages.poll(&mut self.browser);
+        self.pages.sync(&mut self.browser);
         ctx.run_ui(input, |ui| {
             let output = self.chrome.show(ui, &mut self.browser);
-            self.viewport(ui, output.viewport);
-            if !output.actions.is_empty() {
-                for action in output.actions {
+            let mut actions = output.actions;
+            self.viewport(ui, output.viewport, &mut actions);
+            if !actions.is_empty() {
+                for action in actions {
+                    let reload = action == Action::Reload;
                     self.browser.apply(action);
+                    if reload {
+                        let tab = self.browser.tabs.active();
+                        self.pages.reload(tab.id, tab.source());
+                    }
                 }
+                self.pages.sync(&mut self.browser);
                 ui.ctx().request_repaint();
             }
         })
     }
 
-    /// Stand-in for the page until the engine is connected.
-    fn viewport(&self, ui: &mut egui::Ui, rect: egui::Rect) {
+    /// The page to draw under the interface, if there is one.
+    pub fn page_layer<'a>(
+        &'a mut self,
+        renderer: &'a mut oxide_gpu::PageRenderer,
+    ) -> Option<PageLayer<'a>> {
+        let mut view = self.view?;
+        let (fonts, rendered, scroll) = self.pages.drawable(self.browser.tabs.active().id)?;
+        view.scroll = scroll;
+        Some(PageLayer {
+            renderer,
+            fonts,
+            list: &rendered.display,
+            view,
+        })
+    }
+
+    fn viewport(&mut self, ui: &mut egui::Ui, rect: Rect, actions: &mut Vec<Action>) {
+        self.view = None;
+        let tab = self.browser.tabs.active().id;
+        let zoom = self.browser.settings.zoom;
+        let size = [rect.width() / zoom, rect.height() / zoom];
+        if size[0] < 1.0 || size[1] < 1.0 {
+            return;
+        }
+        self.pages
+            .layout(tab, size, self.browser.settings.reduced_motion);
+
+        let loading = self.pages.state(tab).is_some_and(|s| s.loading);
+        let has_page = self
+            .pages
+            .state(tab)
+            .is_some_and(|s| s.rendered().is_some());
+        if !has_page {
+            self.placeholder(ui, rect, loading);
+            return;
+        }
+        let response = ui.interact(rect, Id::new("page"), Sense::click());
+        self.scroll_input(ui, &response, rect, size, zoom);
+
+        let Some(state) = self.pages.state(tab) else {
+            return;
+        };
+        let Some(rendered) = state.rendered() else {
+            return;
+        };
+        let scale = ui.ctx().pixels_per_point();
+        self.view = Some(PageView {
+            origin: [rect.min.x * scale, rect.min.y * scale],
+            size: [rect.width() * scale, rect.height() * scale],
+            scale: scale * zoom,
+            scroll: state.scroll,
+        });
+
+        let colors = theme::palette(ui.ctx().theme());
+        let hovered = response.hover_pos().and_then(|pos| {
+            let x = (pos.x - rect.min.x) / zoom + state.scroll[0];
+            let y = (pos.y - rect.min.y) / zoom + state.scroll[1];
+            rendered.link_at(x, y)
+        });
+        if let Some(url) = hovered {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            let new_tab = response.middle_clicked()
+                || (response.clicked() && ui.input(|i| i.modifiers.command));
+            if new_tab || response.clicked() {
+                actions.push(Action::FollowLink {
+                    url: url.clone(),
+                    new_tab,
+                });
+            }
+        }
+        let status = hovered
+            .map(|url| url.as_str())
+            .or(self.browser.notice.as_deref())
+            .or(loading.then_some("Loading…"))
+            .or_else(|| {
+                let page = state.page.as_ref()?;
+                // Say once, at the top, that something is missing.
+                (state.scroll[1] == 0.0)
+                    .then(|| page.notes.first().map(String::as_str))
+                    .flatten()
+            });
+        if let Some(status) = status {
+            bubble(ui, rect, status, colors);
+        }
+    }
+
+    /// Wheel, keyboard and scrollbar scrolling.
+    fn scroll_input(
+        &mut self,
+        ui: &mut egui::Ui,
+        response: &egui::Response,
+        rect: Rect,
+        size: [f32; 2],
+        zoom: f32,
+    ) {
+        let tab = self.browser.tabs.active().id;
+        let Some(state) = self.pages.state_mut(tab) else {
+            return;
+        };
+        let Some(content) = state
+            .rendered()
+            .map(|r| [r.display.width, r.display.height])
+        else {
+            return;
+        };
+        let max = [
+            (content[0] - size[0]).max(0.0),
+            (content[1] - size[1]).max(0.0),
+        ];
+        let before = state.scroll;
+
+        if response.hovered() {
+            let wheel = ui.input(|i| i.smooth_scroll_delta());
+            state.scroll[0] -= wheel.x / zoom;
+            state.scroll[1] -= wheel.y / zoom;
+        }
+        // Keys belong to the page unless something such as the address bar has
+        // them.
+        let free = ui
+            .ctx()
+            .memory(|m| m.focused())
+            .is_none_or(|f| f == response.id);
+        if free {
+            ui.input(|i| {
+                let page = size[1] * 0.9;
+                let mut y = 0.0;
+                for (key, step) in [
+                    (Key::ArrowDown, LINE_SCROLL),
+                    (Key::ArrowUp, -LINE_SCROLL),
+                    (Key::PageDown, page),
+                    (Key::PageUp, -page),
+                    (Key::Space, if i.modifiers.shift { -page } else { page }),
+                ] {
+                    if i.key_pressed(key) && !i.modifiers.command && !i.modifiers.alt {
+                        y += step;
+                    }
+                }
+                state.scroll[1] += y;
+                if i.key_pressed(Key::Home) {
+                    state.scroll[1] = 0.0;
+                }
+                if i.key_pressed(Key::End) {
+                    state.scroll[1] = max[1];
+                }
+            });
+        }
+
+        if max[1] > 0.0 {
+            let track = Rect::from_min_max(Pos2::new(rect.max.x - 12.0, rect.min.y), rect.max);
+            let bar = ui.interact(track, Id::new("scrollbar"), Sense::click_and_drag());
+            let length = (rect.height() * size[1] / content[1]).max(28.0);
+            let travel = (rect.height() - length).max(1.0);
+            if (bar.dragged() || bar.clicked())
+                && let Some(pointer) = bar.interact_pointer_pos()
+            {
+                let at = (pointer.y - rect.min.y - length / 2.0) / travel;
+                state.scroll[1] = at * max[1];
+            }
+            let top = rect.min.y + travel * (state.scroll[1] / max[1]).clamp(0.0, 1.0);
+            let thumb =
+                Rect::from_min_size(Pos2::new(rect.max.x - 9.0, top), Vec2::new(6.0, length));
+            let strength = if bar.hovered() || bar.dragged() {
+                170
+            } else {
+                100
+            };
+            ui.painter()
+                .rect_filled(thumb, 3.0, Color32::from_black_alpha(strength));
+        }
+
+        for (offset, max) in state.scroll.iter_mut().zip(max) {
+            *offset = offset.clamp(0.0, max);
+        }
+        if state.scroll != before {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// The new tab, loading and error screens.
+    fn placeholder(&self, ui: &mut egui::Ui, rect: Rect, loading: bool) {
         let colors = theme::palette(ui.ctx().theme());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, colors.surface);
-        let url = self.browser.tabs.active().url();
-        let (title, detail) = match &self.browser.notice {
-            Some(notice) => ("Oxide", notice.as_str()),
-            None if url == NEW_TAB_URL => ("Oxide", "An independent browser, built from scratch."),
-            None => (url, "The Oxide engine is not connected yet."),
+        let tab = self.browser.tabs.active();
+        let error = self.pages.state(tab.id).and_then(|s| s.error.as_deref());
+        let (title, detail) = if let Some(notice) = &self.browser.notice {
+            ("Oxide", notice.as_str())
+        } else if let Some(error) = error {
+            ("This page could not be loaded", error)
+        } else if loading {
+            ("Loading…", tab.url())
+        } else if tab.url() == NEW_TAB_URL {
+            ("Oxide", "An independent browser, built from scratch.")
+        } else {
+            ("Oxide", tab.url())
         };
         let center = rect.center();
         painter.text(
-            center - egui::vec2(0.0, 18.0),
-            egui::Align2::CENTER_CENTER,
+            center - Vec2::new(0.0, 18.0),
+            Align2::CENTER_CENTER,
             title,
-            egui::FontId::proportional(28.0),
+            FontId::proportional(28.0),
             colors.text,
         );
-        painter.text(
-            center + egui::vec2(0.0, 18.0),
-            egui::Align2::CENTER_CENTER,
-            detail,
-            egui::FontId::proportional(14.0),
+        let galley = painter.layout(
+            detail.to_owned(),
+            FontId::proportional(14.0),
             colors.muted,
+            (rect.width() - 40.0).max(100.0),
         );
+        let at = Pos2::new(center.x - galley.size().x / 2.0, center.y + 8.0);
+        painter.galley(at, galley, colors.muted);
     }
 }
+
+/// A status line in the lower left corner of the page.
+fn bubble(ui: &egui::Ui, rect: Rect, text: &str, colors: theme::Palette) {
+    let painter = ui.painter_at(rect);
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        text.to_owned(),
+        FontId::proportional(12.0),
+        colors.text,
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() * 0.6).max(120.0));
+    let galley = painter.layout_job(job);
+    let size = galley.size() + Vec2::new(16.0, 8.0);
+    let area = Rect::from_min_size(Pos2::new(rect.min.x + 6.0, rect.max.y - size.y - 6.0), size);
+    painter.rect(
+        area,
+        6.0,
+        colors.surface,
+        egui::Stroke::new(1.0, colors.line),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(area.min + Vec2::new(8.0, 4.0), galley, colors.text);
+}
+
+#[cfg(test)]
+mod tests;

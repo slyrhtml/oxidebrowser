@@ -1,4 +1,14 @@
-//! GPU device setup and drawing egui output into a texture.
+//! GPU device setup and drawing a frame: the page, then the interface over it.
+
+use oxide_gpu::{PageRenderer, PageView, TextEngine};
+
+/// The page part of a frame.
+pub struct PageLayer<'a> {
+    pub renderer: &'a mut PageRenderer,
+    pub fonts: &'a mut TextEngine,
+    pub list: &'a oxide_engine::DisplayList,
+    pub view: PageView,
+}
 
 #[derive(Debug)]
 pub struct Gpu {
@@ -47,15 +57,34 @@ pub struct Target<'a> {
     pub size_px: [u32; 2],
 }
 
-/// Tessellates one egui frame and draws it over a cleared target.
-pub fn paint_ui(
+/// Clears the target, draws the page if there is one, then egui over it.
+#[allow(clippy::too_many_arguments)]
+pub fn paint(
     gpu: &Gpu,
     renderer: &mut egui_wgpu::Renderer,
     ctx: &egui::Context,
     output: egui::FullOutput,
     target: &Target<'_>,
     clear: egui::Color32,
+    page: Option<PageLayer<'_>>,
 ) {
+    let page = page.and_then(|page| {
+        let prepared = page.renderer.prepare(
+            &gpu.device,
+            &gpu.queue,
+            page.fonts,
+            page.list,
+            page.view,
+            target.size_px,
+        );
+        match prepared {
+            Ok(()) => Some(page.renderer),
+            Err(error) => {
+                tracing::error!("cannot draw the page: {error}");
+                None
+            }
+        }
+    });
     let jobs = ctx.tessellate(output.shapes, output.pixels_per_point);
     let screen = egui_wgpu::ScreenDescriptor {
         size_in_pixels: target.size_px,
@@ -85,11 +114,19 @@ pub fn paint_ui(
                 ..Default::default()
             })
             .forget_lifetime();
+        if let Some(page) = &page
+            && let Err(error) = page.render(&mut pass)
+        {
+            tracing::error!("cannot draw the page: {error}");
+        }
         renderer.render(&mut pass, &jobs, &screen);
     }
     gpu.queue
         .submit(extra.into_iter().chain(Some(encoder.finish())));
     for id in &output.textures_delta.free {
         renderer.free_texture(id);
+    }
+    if let Some(page) = page {
+        page.trim();
     }
 }

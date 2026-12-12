@@ -65,7 +65,7 @@ impl Chrome {
             .show(ui, |ui| self.toolbar(ui, browser, colors, &mut actions));
 
         let viewport = ui.available_rect_before_wrap();
-        self.settings_window(ui.ctx(), browser);
+        self.settings_window(ui.ctx(), browser, &mut actions);
 
         ChromeOutput { actions, viewport }
     }
@@ -80,6 +80,15 @@ impl Chrome {
         }
         if pressed(COMMAND, Key::L) {
             self.focus_address = true;
+        }
+        if pressed(COMMAND, Key::Plus) || pressed(COMMAND, Key::Equals) {
+            actions.push(Action::ZoomIn);
+        }
+        if pressed(COMMAND, Key::Minus) {
+            actions.push(Action::ZoomOut);
+        }
+        if pressed(COMMAND, Key::Num0) {
+            actions.push(Action::ZoomReset);
         }
         if pressed(COMMAND, Key::R) {
             actions.push(Action::Reload);
@@ -273,7 +282,12 @@ impl Chrome {
         });
     }
 
-    fn settings_window(&mut self, ctx: &egui::Context, browser: &mut Browser) {
+    fn settings_window(
+        &mut self,
+        ctx: &egui::Context,
+        browser: &mut Browser,
+        actions: &mut Vec<Action>,
+    ) {
         egui::Window::new("Settings")
             .open(&mut self.show_settings)
             .collapsible(false)
@@ -290,6 +304,20 @@ impl Chrome {
                 });
                 ui.add_space(8.0);
                 ui.checkbox(&mut browser.settings.reduced_motion, "Reduce motion");
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label("Page zoom");
+                    if ui.button("−").clicked() {
+                        actions.push(Action::ZoomOut);
+                    }
+                    let percent = format!("{:.0}%", browser.settings.zoom * 100.0);
+                    if ui.button(percent).on_hover_text("Reset zoom").clicked() {
+                        actions.push(Action::ZoomReset);
+                    }
+                    if ui.button("+").clicked() {
+                        actions.push(Action::ZoomIn);
+                    }
+                });
                 ui.add_space(8.0);
                 ui.weak("Settings are not saved between runs yet.");
             });

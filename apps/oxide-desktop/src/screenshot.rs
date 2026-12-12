@@ -1,9 +1,12 @@
 //! Renders the interface to a PNG without opening a window.
 
-use std::path::Path;
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use crate::{
-    gpu::{Gpu, Target, paint_ui},
+    gpu::{Gpu, Target, paint},
     theme,
     ui::Ui,
 };
@@ -23,7 +26,10 @@ impl Default for Shot {
     }
 }
 
-pub fn capture(ui: &mut Ui, shot: &Shot, path: &Path) -> Result<(), String> {
+/// How long to wait for pages before capturing whatever is there.
+const LOAD_TIMEOUT: Duration = Duration::from_secs(45);
+
+pub fn capture(ctx: &egui::Context, ui: &mut Ui, shot: &Shot, path: &Path) -> Result<(), String> {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let gpu = Gpu::new(instance, None)?;
@@ -53,7 +59,6 @@ pub fn capture(ui: &mut Ui, shot: &Shot, path: &Path) -> Result<(), String> {
     });
     let view = texture.create_view(&Default::default());
 
-    let ctx = egui::Context::default();
     let mut renderer = egui_wgpu::Renderer::new(&gpu.device, format, Default::default());
     let input = || {
         let mut input = egui::RawInput {
@@ -72,15 +77,25 @@ pub fn capture(ui: &mut Ui, shot: &Shot, path: &Path) -> Result<(), String> {
             .native_pixels_per_point = Some(shot.scale as f32);
         input
     };
-    // A few passes let egui settle sizes and upload its font texture.
-    for _ in 0..4 {
-        let output = ui.run(&ctx, input());
+    let mut pages = oxide_gpu::PageRenderer::new(&gpu.device, &gpu.queue, format);
+    let started = Instant::now();
+    // A few passes let egui settle sizes and upload its font texture; more are
+    // run while pages are still loading.
+    let mut settled = 0;
+    while settled < 4 {
+        if ui.pages.loading() && started.elapsed() < LOAD_TIMEOUT {
+            std::thread::sleep(Duration::from_millis(10));
+        } else {
+            settled += 1;
+        }
+        let output = ui.run(ctx, input());
         let target = Target {
             view: &view,
             size_px: [width, height],
         };
         let clear = theme::palette(ctx.theme()).base;
-        paint_ui(&gpu, &mut renderer, &ctx, output, &target, clear);
+        let page = ui.page_layer(&mut pages);
+        paint(&gpu, &mut renderer, ctx, output, &target, clear, page);
     }
 
     let pixels = read_back(&gpu, &texture, extent)?;

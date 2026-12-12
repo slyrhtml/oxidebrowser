@@ -1,0 +1,41 @@
+# Oxide Engine
+
+The engine has no dependency on windows, GPUs or the application.
+
+```rust
+let engine = oxide_engine::Engine::new();
+// Blocking: run on a worker thread.
+let page = engine.load(&Request { url, from: None })?;
+// CPU work: repeat when the viewport changes. `fonts` implements TextMeasurer.
+let rendered = page.render(&media, &mut fonts);
+// rendered.display (draw list), rendered.links, rendered.anchors
+```
+
+This is an early interface and will change. There is no incremental
+invalidation: any viewport change restyles and lays out the whole document.
+
+## Pipeline
+
+1. **Fetch** (`oxide-network`): schemes, redirects, size limit, access policy.
+2. **Decode and parse** (`oxide-html`): encoding sniffing, tokens, tree.
+3. **Stylesheets** (`oxide-css`): user agent, `<style>`, `<link>`, `style=""`.
+4. **Style** (`oxide-style`): matching and cascade, one computed style per
+   element.
+5. **Layout** (`oxide-layout`): box tree, block and inline formatting.
+6. **Paint** (`oxide-paint`): a flat display list in painting order.
+7. **Draw** (`oxide-gpu`): instanced quads and a glyph atlas, clipped to the
+   page area, under the browser interface.
+
+## Choices worth knowing
+
+- Text is measured and shaped by the same code, so layout and drawing agree.
+  Baselines assume an ascent of 0.8 em rather than reading font metrics.
+- All boxes are drawn before all text. Normal flow never overlaps, but this has
+  to change before positioning and stacking contexts.
+- An inline element containing a block is treated as a block.
+- Table rows are blocks with inline cells until table layout exists.
+
+## Script
+
+There is no script engine. `<script>` is parsed and ignored, and `<noscript>`
+content is shown.

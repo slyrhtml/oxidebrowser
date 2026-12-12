@@ -2,12 +2,14 @@ mod app;
 mod browser;
 mod chrome;
 mod gpu;
+mod loader;
+mod pages;
 mod screenshot;
 mod tabs;
 mod theme;
 mod ui;
 
-use std::{path::PathBuf, process::ExitCode};
+use std::{path::PathBuf, process::ExitCode, sync::Arc};
 
 use browser::Action;
 
@@ -74,29 +76,52 @@ fn run() -> Result<(), String> {
         println!("{HELP}");
         return Ok(());
     };
-    let mut ui = ui::Ui::default();
-    ui.chrome.show_settings = options.settings;
-    if let Some(theme) = options.theme {
-        ui.browser.settings.theme = theme;
-    }
-    for (index, address) in options.addresses.into_iter().enumerate() {
-        if index > 0 {
-            ui.browser.apply(Action::NewTab);
+    let Options {
+        addresses,
+        screenshot,
+        shot,
+        theme,
+        settings,
+    } = options;
+    let build = move |ctx: egui::Context| {
+        let mut ui = ui::Ui::new(Arc::new(move || ctx.request_repaint()));
+        ui.chrome.show_settings = settings;
+        if let Some(theme) = theme {
+            ui.browser.settings.theme = theme;
         }
-        ui.browser
-            .apply(Action::Navigate(absolute_if_file(address)));
-    }
-    match options.screenshot {
-        Some(path) => screenshot::capture(&mut ui, &options.shot, &path),
-        None => app::run(ui),
+        for (index, address) in addresses.into_iter().enumerate() {
+            if index > 0 {
+                ui.browser.apply(Action::NewTab);
+            }
+            ui.browser
+                .apply(Action::Navigate(absolute_if_file(address)));
+        }
+        ui
+    };
+    match screenshot {
+        Some(path) => {
+            let ctx = egui::Context::default();
+            screenshot::capture(&ctx, &mut build(ctx.clone()), &shot, &path)
+        }
+        None => app::run(build),
     }
 }
 
-/// Lets the command line name files relative to the working directory.
+/// Lets the command line name files relative to the working directory, with an
+/// optional `#fragment`.
 fn absolute_if_file(address: String) -> String {
-    match std::fs::canonicalize(&address) {
-        Ok(path) => path.to_string_lossy().into_owned(),
-        Err(_) => address,
+    let (path, fragment) = match address.split_once('#') {
+        Some((path, fragment)) if !std::path::Path::new(&address).exists() => {
+            (path, Some(fragment))
+        }
+        _ => (address.as_str(), None),
+    };
+    match std::fs::canonicalize(path).map(oxide_engine::Url::from_file_path) {
+        Ok(Ok(mut url)) => {
+            url.set_fragment(fragment);
+            url.into()
+        }
+        _ => address,
     }
 }
 

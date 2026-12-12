@@ -6,12 +6,12 @@ use std::{sync::Arc, time::Instant};
 use winit::{
     application::ApplicationHandler,
     event::WindowEvent,
-    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     window::{Window, WindowId},
 };
 
 use crate::{
-    gpu::{Gpu, Target, paint_ui},
+    gpu::{Gpu, Target, paint},
     theme,
     ui::Ui,
 };
@@ -23,12 +23,15 @@ struct Running {
     gpu: Gpu,
     input: egui_winit::State,
     renderer: egui_wgpu::Renderer,
+    pages: oxide_gpu::PageRenderer,
     /// Set once the first frame is on screen.
     presented: Option<Instant>,
     started: Instant,
 }
 
-#[derive(Default)]
+/// Sent by worker threads so the loop redraws.
+struct Wake;
+
 struct App {
     ctx: egui::Context,
     ui: Ui,
@@ -37,15 +40,36 @@ struct App {
     failure: Option<String>,
 }
 
-/// Opens the browser window and runs until it is closed.
-pub fn run(ui: Ui) -> Result<(), String> {
-    let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
+/// Opens the browser window and runs until it is closed. `build` receives the
+/// context that workers must use to ask for a redraw.
+pub fn run(build: impl FnOnce(egui::Context) -> Ui) -> Result<(), String> {
+    let event_loop = EventLoop::<Wake>::with_user_event()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let ctx = egui::Context::default();
+    wake_on_repaint(&ctx, event_loop.create_proxy());
     let mut app = App {
-        ui,
-        ..App::default()
+        ui: build(ctx.clone()),
+        ctx,
+        running: None,
+        repaint_at: None,
+        failure: None,
     };
     event_loop.run_app(&mut app).map_err(|e| e.to_string())?;
     app.failure.map_or(Ok(()), Err)
+}
+
+fn wake_on_repaint(ctx: &egui::Context, proxy: EventLoopProxy<Wake>) {
+    let proxy = std::sync::Mutex::new(proxy);
+    ctx.set_request_repaint_callback(move |info| {
+        // Delayed repaints are scheduled from the frame's output instead.
+        if info.delay.is_zero()
+            && let Ok(proxy) = proxy.lock()
+        {
+            // Fails only once the loop has exited.
+            let _ = proxy.send_event(Wake);
+        }
+    });
 }
 
 impl App {
@@ -91,12 +115,14 @@ impl App {
             Some(gpu.device.limits().max_texture_dimension_2d as usize),
         );
         let renderer = egui_wgpu::Renderer::new(&gpu.device, config.format, Default::default());
+        let pages = oxide_gpu::PageRenderer::new(&gpu.device, &gpu.queue, config.format);
         Ok(Running {
             window,
             surface,
             config,
             gpu,
             input,
+            pages,
             renderer,
             presented: None,
             started,
@@ -147,13 +173,15 @@ impl App {
             size_px: [running.config.width, running.config.height],
         };
         let clear = theme::palette(self.ctx.theme()).base;
-        paint_ui(
+        let page = self.ui.page_layer(&mut running.pages);
+        paint(
             &running.gpu,
             &mut running.renderer,
             &self.ctx,
             output,
             &target,
             clear,
+            page,
         );
         running.window.pre_present_notify();
         frame.present();
@@ -173,7 +201,13 @@ impl App {
     }
 }
 
-impl ApplicationHandler for App {
+impl ApplicationHandler<Wake> for App {
+    fn user_event(&mut self, _: &ActiveEventLoop, _: Wake) {
+        if let Some(running) = &self.running {
+            running.window.request_redraw();
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.running.is_some() {
             return;

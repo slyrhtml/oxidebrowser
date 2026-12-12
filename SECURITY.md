@@ -21,6 +21,15 @@ never reach privileged browser capabilities.
 
 - `unsafe` is forbidden in Oxide's own crates. Dependencies do contain `unsafe`.
 - A test blocks known engine and webview crates.
+- TLS through `rustls`, with certificates checked by the operating system.
+- Web pages cannot open or load local files; HTTPS pages cannot load HTTP
+  stylesheets.
+- Limits on resource size, nesting depth, attributes, selector length, `var()`
+  expansion and queued loads. No scripts run.
+- A panic while loading a page is caught and reported. A panic during layout or
+  drawing still ends the browser.
+
+The parsers have not been fuzzed.
 
 ## Reporting a vulnerability
 

@@ -15,9 +15,21 @@ URL -> fetch -> decode -> HTML tokenizer -> tree builder -> Document
 | `oxide-html` | Encoding detection, tokenizer, tree builder | partial |
 | `oxide-css` | CSS tokenizer, rules, selectors, media queries | partial |
 | `oxide-style` | Selector matching, cascade, computed values | partial |
-| `apps/oxide-desktop` | Window, event loop, GPU surface, browser interface | implemented (shell only) |
+| `oxide-layout` | Block and inline layout | partial |
+| `oxide-paint` | Display list | partial |
+| `oxide-network` | Loading and access policy | partial |
+| `oxide-engine` | Ties the pipeline together ([ENGINE.md](ENGINE.md)) | partial |
+| `oxide-gpu` | Fonts and wgpu drawing | partial |
+| `apps/oxide-desktop` | Window, interface, tabs, loader threads | partial |
 
-Further crates are added only when there is working code for them.
+`oxide-layout` sees fonts only through a `TextMeasurer` trait, so the engine is
+testable without a GPU.
+
+## Threads
+
+The window thread runs the interface, layout and drawing. Four loader threads do
+network, parsing of documents and stylesheets, and nothing else. Large pages can
+make the window thread stutter during layout.
 
 ## Planned process model
 

@@ -5,11 +5,18 @@ pub const NEW_TAB_URL: &str = "about:newtab";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TabId(u64);
 
+#[derive(Debug)]
+struct Entry {
+    url: String,
+    /// The page whose link led here; `None` if the user asked for it.
+    from: Option<String>,
+}
+
 /// A tab's session history.
 #[derive(Debug)]
 pub struct Tab {
     pub id: TabId,
-    entries: Vec<String>,
+    entries: Vec<Entry>,
     current: usize,
 }
 
@@ -17,23 +24,48 @@ impl Tab {
     fn new(id: TabId) -> Self {
         Self {
             id,
-            entries: vec![NEW_TAB_URL.to_owned()],
+            entries: vec![Entry {
+                url: NEW_TAB_URL.to_owned(),
+                from: None,
+            }],
             current: 0,
         }
     }
 
     pub fn url(&self) -> &str {
-        &self.entries[self.current]
+        &self.entries[self.current].url
+    }
+
+    pub fn source(&self) -> Option<&str> {
+        self.entries[self.current].from.as_deref()
     }
 
     /// Goes to a new address, discarding any forward history.
     pub fn navigate(&mut self, url: String) {
-        if url == self.url() {
+        self.push(Entry { url, from: None });
+    }
+
+    /// Goes to the target of a link on the page at `from`.
+    pub fn follow(&mut self, url: String, from: String) {
+        self.push(Entry {
+            url,
+            from: Some(from),
+        });
+    }
+
+    fn push(&mut self, entry: Entry) {
+        if entry.url == self.url() {
             return;
         }
         self.entries.truncate(self.current + 1);
-        self.entries.push(url);
+        self.entries.push(entry);
         self.current += 1;
+    }
+
+    /// Records that the current entry resolved to a different address, as after
+    /// a redirect, without adding history.
+    pub fn replace_url(&mut self, url: String) {
+        self.entries[self.current].url = url;
     }
 
     pub fn can_go_back(&self) -> bool {
@@ -90,6 +122,10 @@ impl Tabs {
 
     pub fn active_mut(&mut self) -> &mut Tab {
         &mut self.tabs[self.active]
+    }
+
+    pub fn get_mut(&mut self, id: TabId) -> Option<&mut Tab> {
+        self.tabs.iter_mut().find(|t| t.id == id)
     }
 
     #[cfg(test)]
