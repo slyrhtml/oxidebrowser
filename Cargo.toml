@@ -1,0 +1,20 @@
+[workspace]
+resolver = "3"
+members = ["crates/oxide-dom", "tests/policy"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+repository = "https://github.com/slyrhtml/oxidebrowser"
+publish = false
+
+[workspace.dependencies]
+oxide-dom = { path = "crates/oxide-dom" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
