@@ -90,8 +90,7 @@ impl Harness {
         let (rect, _) = state
             .rendered()
             .expect("a layout")
-            .links
-            .iter()
+            .links()
             .find(|(_, url)| url.as_str().ends_with(suffix))
             .expect("the link");
         let view = self.ui.view.expect("a page view");

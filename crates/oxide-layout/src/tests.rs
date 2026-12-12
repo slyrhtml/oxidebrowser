@@ -19,7 +19,7 @@ fn run(css: &str, html: &str) -> (Document, Layout) {
     let base = "body { margin: 0; font-size: 10px; line-height: 1 }";
     let sheets = [Stylesheet::parse(base), Stylesheet::parse(css)];
     let styles = style_document(&doc, &sheets, &MediaContext::default());
-    let result = layout(&doc, &styles, 400.0, &mut Fixed);
+    let result = layout(&doc, &styles, (400.0, 300.0), &mut Fixed);
     (doc, result)
 }
 

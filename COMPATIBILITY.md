@@ -8,7 +8,7 @@ Status words: **implemented**, **partial**, **planned**, **unsupported**.
 | Character encodings | implemented via `encoding_rs`: BOM, HTTP charset, `<meta>` prescan |
 | HTML parsing | partial, see below |
 | CSS parsing and cascade | partial, see below |
-| Layout | partial: block flow, inline text, lists; see below |
+| Layout | partial: block flow, inline text, lists, positioning, overflow; see below |
 | Networking | partial: HTTP/1.1, HTTPS, `file:`, `data:`; no cookies or cache |
 | JavaScript | unsupported |
 | Web APIs | unsupported |
@@ -43,10 +43,11 @@ Computing a property does not mean it is drawn yet; that depends on layout.
 - **Properties:** display, visibility, color, background color, font (size,
   weight, style, generic family), line-height, text alignment, decoration and
   transform, white-space, list style, margin, padding, border, border-radius,
-  width, height, min/max width, min height, box-sizing, `opacity: 0`.
+  width, height, min/max width and height, box-sizing, `opacity: 0`, position,
+  offsets and `inset`, `z-index`, overflow.
 - **Units:** px, em, rem, ex, ch, %, viewport units, absolute units.
-- **Unsupported:** flexbox and grid (laid out as blocks), tables, positioning,
-  floats, overflow, transforms, transitions, animations, `calc()`, background
+- **Unsupported:** flexbox and grid (laid out as blocks), tables, floats,
+  transforms, transitions, animations, `calc()`, background
   images, `@import`, `@supports`, `@font-face`, `@keyframes`, CSS nesting.
 
 ## Layout and painting
@@ -55,6 +56,13 @@ Implemented: block flow with margin collapsing, the box model, auto margins,
 width limits, line breaking (spaces, hyphens, CJK), text alignment, preserved
 white space, list markers, backgrounds, borders, rounded corners, underline and
 line-through.
+
+Positioning: relative, absolute and fixed boxes, painted in stacking order. A
+sticky box is treated as static. Offsets on inline elements are ignored.
+
+Overflow: `hidden` and `clip` cut content off. `auto` and `scroll` boxes scroll
+with the wheel, but not with the keyboard, and fragment links do not scroll
+them. Clipping ignores rounded corners. Overflow on `html` and `body` is ignored.
 
 Images show their `alt` text and inputs their value, both in brackets. Rounded
 borders use one width and color. Dashed and dotted borders draw solid. There is

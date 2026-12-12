@@ -37,11 +37,11 @@ struct Lines<'a> {
 }
 
 impl<'a> Lines<'a> {
-    fn measure(context: &mut Context<'_>, text: &str, span: &Span) -> f32 {
+    fn measure(context: &mut Context<'_, '_>, text: &str, span: &Span) -> f32 {
         context.measurer.width(text, Font::of(&span.style))
     }
 
-    fn push_word(&mut self, context: &mut Context<'_>, text: &str, span: &'a Span) {
+    fn push_word(&mut self, context: &mut Context<'_, '_>, text: &str, span: &'a Span) {
         let width = Self::measure(context, text, span);
         self.word.push(Piece {
             text: text.to_owned(),
@@ -51,7 +51,7 @@ impl<'a> Lines<'a> {
     }
 
     /// Adds the buffered characters to the pending word and empties the buffer.
-    fn take(&mut self, context: &mut Context<'_>, buffer: &mut String, span: &'a Span) {
+    fn take(&mut self, context: &mut Context<'_, '_>, buffer: &mut String, span: &'a Span) {
         if !buffer.is_empty() {
             self.push_word(context, buffer, span);
             buffer.clear();
@@ -59,7 +59,7 @@ impl<'a> Lines<'a> {
     }
 
     /// Moves the pending word onto a line, breaking first if it does not fit.
-    fn end_word(&mut self, context: &mut Context<'_>) {
+    fn end_word(&mut self, context: &mut Context<'_, '_>) {
         let Some(first) = self.word.first() else {
             return;
         };
@@ -84,7 +84,7 @@ impl<'a> Lines<'a> {
     }
 
     /// Finishes the current line, even if it is empty.
-    fn end_line(&mut self, context: &mut Context<'_>) {
+    fn end_line(&mut self, context: &mut Context<'_, '_>) {
         // Join neighbouring pieces that came from the same element.
         let mut runs: Vec<(String, &Span, f32)> = Vec::new();
         for piece in std::mem::take(&mut self.current) {
@@ -183,10 +183,26 @@ fn transform(text: &str, how: TextTransform, at_word_start: &mut bool) -> String
     }
 }
 
+/// The narrowest the content can be made, and how wide it is unwrapped.
+pub(crate) fn widths<'t>(
+    context: &mut Context<'_, 't>,
+    items: &'t [InlineItem],
+    strut: &ComputedStyle,
+) -> (f32, f32) {
+    let mut widest = |width: f32| {
+        layout(context, items, strut, 0.0, 0.0, width)
+            .0
+            .iter()
+            .map(|line| line.rect.width)
+            .fold(0.0, f32::max)
+    };
+    (widest(0.0), widest(1.0e7))
+}
+
 /// Returns the lines and their total height.
-pub(crate) fn layout(
-    context: &mut Context<'_>,
-    items: &[InlineItem],
+pub(crate) fn layout<'t>(
+    context: &mut Context<'_, 't>,
+    items: &'t [InlineItem],
     strut: &ComputedStyle,
     x: f32,
     y: f32,
@@ -209,7 +225,11 @@ pub(crate) fn layout(
 
     for item in items {
         match item {
-            InlineItem::Anchor(node) => context.anchors.push((*node, lines.y)),
+            InlineItem::Anchor(node) => context.anchor(*node, lines.y),
+            InlineItem::OutOfFlow(positioned) => {
+                let pending: f32 = lines.word.iter().map(|p| p.width).sum();
+                context.defer(positioned, lines.x + lines.used + pending, lines.y);
+            }
             InlineItem::Gap(gap, span) => lines.word.push(Piece {
                 text: String::new(),
                 span,

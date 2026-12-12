@@ -1,14 +1,17 @@
 //! Draws Oxide display lists with wgpu.
 //!
 //! Boxes are instanced quads with rounded corners; text is shaped by
-//! cosmic-text and drawn from a glyph atlas. All boxes are drawn before all
-//! text, which is correct for normal flow (the only flow layout produces).
+//! cosmic-text and drawn from a glyph atlas. The list is drawn in batches, each
+//! its boxes and then its text. A new batch starts when the clip changes, or
+//! when a box has to cover text already in the batch.
 
 mod quads;
 mod text;
 
+use std::ops::Range;
+
 use oxide_layout::Rect;
-use oxide_paint::{DisplayItem, DisplayList};
+use oxide_paint::{DisplayItem, DisplayList, FrameKind, Placement, ScrollOffsets, intersect};
 use oxide_style::Color;
 
 use quads::{Quad, Quads};
@@ -50,80 +53,136 @@ impl PageView {
     }
 }
 
-fn overlaps(a: Rect, b: Rect) -> bool {
-    a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
-}
-
 pub struct PageRenderer {
     quads: Quads,
     text: TextPainter,
-    /// The page area in whole pixels, clipped to the target.
-    scissor: Option<[u32; 4]>,
+    batches: Vec<Batch>,
 }
 
-impl PageRenderer {
-    /// `format` must not be an sRGB format: colors are written as authored.
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
-        Self {
-            quads: Quads::new(device, format),
-            text: TextPainter::new(device, queue, format),
-            scissor: None,
+/// Drawing that shares a clip and can be done boxes first.
+struct Batch {
+    /// In whole physical pixels.
+    scissor: [u32; 4],
+    quads: Range<u32>,
+}
+
+/// Builds the batches from a display list.
+struct Batcher<'a> {
+    view: PageView,
+    target: [u32; 2],
+    /// The page area, in document coordinates.
+    visible: Rect,
+    quads: Vec<Quad>,
+    /// The text of each finished or current batch.
+    runs: Vec<Vec<text::Run<'a>>>,
+    batches: Vec<Batch>,
+    /// Areas covered by the current batch's text.
+    covered: Vec<Rect>,
+}
+
+impl<'a> Batcher<'a> {
+    fn scissor(&self, clip: Rect) -> [u32; 4] {
+        let [x, y, width, height] = self.view.to_pixels(clip);
+        let clamp = |v: f32, max: u32| (v.max(0.0).round() as u32).min(max);
+        let left = clamp(x, self.target[0]);
+        let top = clamp(y, self.target[1]);
+        let right = clamp(x + width, self.target[0]);
+        let bottom = clamp(y + height, self.target[1]);
+        [left, top, right - left, bottom - top]
+    }
+
+    /// The batch to add to, given the clip and the box about to be drawn.
+    fn batch(&mut self, clip: Rect, covering: Option<Rect>) {
+        let scissor = self.scissor(clip);
+        let hides_text = covering.is_some_and(|area| {
+            self.covered
+                .iter()
+                .any(|&text| intersect(area, text).is_some())
+        });
+        if hides_text || self.batches.last().is_none_or(|b| b.scissor != scissor) {
+            let at = self.quads.len() as u32;
+            self.batches.push(Batch {
+                scissor,
+                quads: at..at,
+            });
+            self.runs.push(Vec::new());
+            self.covered.clear();
         }
     }
 
-    /// Uploads what is visible of `list`. Call before [`render`](Self::render).
-    pub fn prepare(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        fonts: &mut TextEngine,
-        list: &DisplayList,
-        view: PageView,
-        target: [u32; 2],
-    ) -> Result<(), String> {
-        let clip = |v: f32, max: u32| (v.max(0.0).round() as u32).min(max);
-        let (left, top) = (
-            clip(view.origin[0], target[0]),
-            clip(view.origin[1], target[1]),
-        );
-        let (right, bottom) = (
-            clip(view.origin[0] + view.size[0], target[0]),
-            clip(view.origin[1] + view.size[1], target[1]),
-        );
-        self.scissor =
-            (right > left && bottom > top).then(|| [left, top, right - left, bottom - top]);
-        if self.scissor.is_none() {
-            return Ok(());
+    /// Adds a box given in document coordinates, already moved into place.
+    fn quad(&mut self, clip: Rect, area: Rect, make: impl FnOnce([f32; 4], f32) -> Quad) {
+        if intersect(area, clip).is_none() {
+            return;
         }
+        self.batch(clip, Some(area));
+        self.quads
+            .push(make(self.view.to_pixels(area), self.view.scale));
+        if let Some(batch) = self.batches.last_mut() {
+            batch.quads.end = self.quads.len() as u32;
+        }
+    }
 
-        let visible = view.visible();
-        let mut quads = vec![Quad::fill(
-            [view.origin[0], view.origin[1], view.size[0], view.size[1]],
-            list.canvas,
-            0.0,
-        )];
-        let mut runs = Vec::new();
+    fn text(&mut self, clip: Rect, bounds: Rect, run: text::Run<'a>) {
+        if intersect(bounds, clip).is_none() {
+            return;
+        }
+        self.batch(clip, None);
+        // Tighter than the culling bounds, so neighbors do not count.
+        let size = run.font.size;
+        self.covered.push(Rect {
+            x: run.x,
+            y: run.baseline - size * 0.85,
+            width: bounds.width - size * 2.0,
+            height: size * 1.1,
+        });
+        if let Some(runs) = self.runs.last_mut() {
+            runs.push(run);
+        }
+    }
+
+    fn add(&mut self, list: &'a DisplayList, offsets: &ScrollOffsets) {
+        let viewport = [self.visible.width, self.visible.height];
+        let placements = list.placements(self.view.scroll, viewport, offsets);
+        let page = Placement {
+            offset: [0.0, 0.0],
+            clip: None,
+        };
+        let visible = self.visible;
+        let clip_of = |p: Placement| match p.clip {
+            Some(clip) => intersect(clip, visible),
+            None => Some(visible),
+        };
+        let mut placement = page;
         for item in &list.items {
+            if let DisplayItem::Frame(frame) = item {
+                placement = frame.map_or(page, |f| placements[f]);
+                continue;
+            }
+            let Some(clip) = clip_of(placement) else {
+                continue;
+            };
             match item {
                 DisplayItem::Rect {
                     rect,
                     color,
                     radius,
-                } if overlaps(*rect, visible) => {
-                    quads.push(Quad::fill(
-                        view.to_pixels(*rect),
-                        *color,
-                        radius * view.scale,
-                    ));
-                }
+                } => self.quad(clip, placement.apply(*rect), |pixels, scale| {
+                    Quad::fill(pixels, *color, radius * scale)
+                }),
                 DisplayItem::Border {
                     rect,
                     widths,
                     colors,
                     radius,
-                } if overlaps(*rect, visible) => {
-                    border(&mut quads, view, *rect, *widths, *colors, *radius);
-                }
+                } => border(
+                    self,
+                    clip,
+                    placement.apply(*rect),
+                    *widths,
+                    *colors,
+                    *radius,
+                ),
                 DisplayItem::Text {
                     x,
                     baseline,
@@ -132,6 +191,8 @@ impl PageRenderer {
                     font,
                     color,
                 } => {
+                    let x = x + placement.offset[0];
+                    let baseline = baseline + placement.offset[1];
                     // Generous bounds, so glyphs that overhang are kept.
                     let bounds = Rect {
                         x: x - font.size,
@@ -139,38 +200,136 @@ impl PageRenderer {
                         width: width + font.size * 2.0,
                         height: font.size * 2.5,
                     };
-                    if overlaps(bounds, visible) {
-                        runs.push(text::Run {
-                            x: *x,
-                            baseline: *baseline,
-                            text,
-                            font: *font,
-                            color: *color,
+                    let run = text::Run {
+                        x,
+                        baseline,
+                        text,
+                        font: *font,
+                        color: *color,
+                    };
+                    self.text(clip, bounds, run);
+                }
+                DisplayItem::ScrollIndicator(frame) => {
+                    let FrameKind::Scroll { node, max } = list.frames[*frame].kind else {
+                        continue;
+                    };
+                    // The indicator stays at the edge of the box, so it is not
+                    // moved by the scrolling it shows.
+                    let area = placement.apply(list.frames[*frame].rect);
+                    let at = offsets.get(&node).copied().unwrap_or_default();
+                    for thumb in thumbs(area, at, max).into_iter().flatten() {
+                        self.quad(clip, thumb, |pixels, scale| {
+                            let gray = Color {
+                                r: 0,
+                                g: 0,
+                                b: 0,
+                                a: 90,
+                            };
+                            Quad::fill(pixels, gray, 2.0 * scale)
                         });
                     }
                 }
-                _ => {}
+                DisplayItem::Frame(_) => {}
             }
         }
-        self.quads.prepare(device, queue, &quads, target);
+    }
+}
+
+/// The scroll thumbs of a box, along its right and bottom edges.
+fn thumbs(area: Rect, at: [f32; 2], max: [f32; 2]) -> [Option<Rect>; 2] {
+    let thumb = |length: f32, max: f32, at: f32| {
+        let size = (length * length / (length + max)).max(16.0).min(length);
+        let start = (length - size) * (at.clamp(0.0, max) / max);
+        (start, size)
+    };
+    let vertical = (max[1] > 0.0).then(|| {
+        let (start, size) = thumb(area.height, max[1], at[1]);
+        Rect {
+            x: area.right() - 6.0,
+            y: area.y + start,
+            width: 4.0,
+            height: size,
+        }
+    });
+    let horizontal = (max[0] > 0.0).then(|| {
+        let (start, size) = thumb(area.width, max[0], at[0]);
+        Rect {
+            x: area.x + start,
+            y: area.bottom() - 6.0,
+            width: size,
+            height: 4.0,
+        }
+    });
+    [vertical, horizontal]
+}
+
+impl PageRenderer {
+    /// `format` must not be an sRGB format: colors are written as authored.
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+        Self {
+            quads: Quads::new(device, format),
+            text: TextPainter::new(device, queue, format),
+            batches: Vec::new(),
+        }
+    }
+
+    /// Uploads what is visible of `list`. Call before [`render`](Self::render).
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        fonts: &mut TextEngine,
+        list: &DisplayList,
+        offsets: &ScrollOffsets,
+        view: PageView,
+        target: [u32; 2],
+    ) -> Result<(), String> {
+        self.batches.clear();
+        let visible = view.visible();
+        let mut batcher = Batcher {
+            view,
+            target,
+            visible,
+            quads: Vec::new(),
+            runs: Vec::new(),
+            batches: Vec::new(),
+            covered: Vec::new(),
+        };
+        let [_, _, width, height] = batcher.scissor(visible);
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
+        batcher.quad(visible, visible, |pixels, _| {
+            Quad::fill(pixels, list.canvas, 0.0)
+        });
+        batcher.add(list, offsets);
+
+        self.quads.prepare(device, queue, &batcher.quads, target);
         self.text.prepare(
             device,
             queue,
             fonts,
-            &runs,
+            &batcher.runs,
             view,
-            [left, top, right, bottom],
+            &batcher.batches,
             target,
-        )
+        )?;
+        self.batches = batcher.batches;
+        Ok(())
     }
 
     pub fn render(&self, pass: &mut wgpu::RenderPass<'_>) -> Result<(), String> {
-        let Some([x, y, width, height]) = self.scissor else {
-            return Ok(());
-        };
-        pass.set_scissor_rect(x, y, width, height);
-        self.quads.render(pass);
-        self.text.render(pass)
+        for (index, batch) in self.batches.iter().enumerate() {
+            let [x, y, width, height] = batch.scissor;
+            if width == 0 || height == 0 {
+                continue;
+            }
+            pass.set_scissor_rect(x, y, width, height);
+            self.quads.render(pass, batch.quads.clone());
+            self.text.render(pass, index)?;
+        }
+        Ok(())
     }
 
     /// Frees glyphs that the last frame did not use.
@@ -180,8 +339,8 @@ impl PageRenderer {
 }
 
 fn border(
-    quads: &mut Vec<Quad>,
-    view: PageView,
+    batcher: &mut Batcher<'_>,
+    clip: Rect,
     rect: Rect,
     widths: oxide_style::Edges<f32>,
     colors: oxide_style::Edges<Color>,
@@ -190,12 +349,9 @@ fn border(
     // A rounded border is one ring, so it takes a single width and color.
     if radius > 0.0 {
         let width = widths.top.max(widths.left);
-        quads.push(Quad::ring(
-            view.to_pixels(rect),
-            colors.top,
-            radius * view.scale,
-            width * view.scale,
-        ));
+        batcher.quad(clip, rect, |pixels, scale| {
+            Quad::ring(pixels, colors.top, radius * scale, width * scale)
+        });
         return;
     }
     let inner_height = (rect.height - widths.top - widths.bottom).max(0.0);
@@ -231,7 +387,7 @@ fn border(
                 width,
                 height,
             };
-            quads.push(Quad::fill(view.to_pixels(side), color, 0.0));
+            batcher.quad(clip, side, |pixels, _| Quad::fill(pixels, color, 0.0));
         }
     }
 }

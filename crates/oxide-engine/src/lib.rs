@@ -13,7 +13,7 @@ use oxide_network::{Client, FetchError, Purpose, Response};
 pub use oxide_css::MediaContext;
 pub use oxide_layout::{Font, Rect, TextMeasurer};
 pub use oxide_network::Url;
-pub use oxide_paint::{DisplayItem, DisplayList};
+pub use oxide_paint::{DisplayItem, DisplayList, ScrollOffsets};
 pub use oxide_style::{Color, FontFamily};
 
 /// Most external stylesheets loaded for one page.
@@ -58,20 +58,33 @@ pub struct Page {
 /// A page laid out for one viewport.
 pub struct Rendered {
     pub display: DisplayList,
-    /// Clickable areas in document coordinates.
-    pub links: Vec<(Rect, Url)>,
+    /// Where each `<a>` element in the display list leads.
+    urls: HashMap<NodeId, Url>,
     /// Vertical positions that URL fragments can scroll to.
     pub anchors: HashMap<String, f32>,
 }
 
 impl Rendered {
-    pub fn link_at(&self, x: f32, y: f32) -> Option<&Url> {
-        // Later boxes paint on top, so search from the end.
-        self.links
+    /// Each link's area, before any scrolling or clipping, and where it leads.
+    pub fn links(&self) -> impl Iterator<Item = (Rect, &Url)> {
+        self.display
+            .hits
             .iter()
-            .rev()
-            .find(|(rect, _)| rect.contains(x, y))
-            .map(|(_, url)| url)
+            .filter_map(|hit| Some((hit.rect, self.urls.get(&hit.link?)?)))
+    }
+
+    /// The link under `point`, which is relative to the top left of a viewport
+    /// of size `viewport` scrolled to `scroll`.
+    pub fn link_at(
+        &self,
+        point: [f32; 2],
+        scroll: [f32; 2],
+        viewport: [f32; 2],
+        offsets: &ScrollOffsets,
+    ) -> Option<&Url> {
+        let placements = self.display.placements(scroll, viewport, offsets);
+        let at = [point[0] + scroll[0], point[1] + scroll[1]];
+        self.urls.get(&self.display.link_at(at, &placements)?)
     }
 
     /// Where a URL fragment points, if anywhere.
@@ -255,13 +268,15 @@ impl Page {
 
     pub fn render(&self, media: &MediaContext, measurer: &mut dyn TextMeasurer) -> Rendered {
         let styles = oxide_style::style_document(&self.document, &self.sheets, media);
-        let layout = oxide_layout::layout(&self.document, &styles, media.width, measurer);
+        let viewport = (media.width, media.height);
+        let layout = oxide_layout::layout(&self.document, &styles, viewport, measurer);
         let display = oxide_paint::paint(&self.document, &styles, &layout);
 
-        let links = display
-            .links
+        let urls = display
+            .hits
             .iter()
-            .filter_map(|&(rect, node)| Some((rect, self.resolve(node)?)))
+            .filter_map(|hit| hit.link)
+            .filter_map(|node| Some((node, self.resolve(node)?)))
             .collect();
         let mut anchors = HashMap::new();
         for &(node, y) in &layout.anchors {
@@ -275,7 +290,7 @@ impl Page {
         }
         Rendered {
             display,
-            links,
+            urls,
             anchors,
         }
     }

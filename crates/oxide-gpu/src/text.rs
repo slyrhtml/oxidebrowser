@@ -10,7 +10,7 @@ use glyphon::{
 use oxide_layout::{Font, TextMeasurer};
 use oxide_style::{Color, FontFamily};
 
-use crate::PageView;
+use crate::{Batch, PageView};
 
 /// Entries kept before a cache is emptied.
 const MAX_CACHED: usize = 20_000;
@@ -155,7 +155,8 @@ pub(crate) struct TextPainter {
     swash: SwashCache,
     viewport: Viewport,
     atlas: TextAtlas,
-    renderer: TextRenderer,
+    /// One per batch, kept for reuse.
+    renderers: Vec<TextRenderer>,
     shaped: HashMap<(FontKey, String), Buffer>,
 }
 
@@ -167,26 +168,26 @@ impl TextPainter {
     ) -> Self {
         let cache = Cache::new(device);
         let viewport = Viewport::new(device, &cache);
-        let mut atlas = TextAtlas::with_color_mode(device, queue, &cache, format, ColorMode::Web);
-        let renderer = TextRenderer::new(&mut atlas, device, Default::default(), None);
+        let atlas = TextAtlas::with_color_mode(device, queue, &cache, format, ColorMode::Web);
         Self {
             swash: SwashCache::new(),
             viewport,
             atlas,
-            renderer,
+            renderers: Vec::new(),
             shaped: HashMap::new(),
         }
     }
 
+    /// Prepares the text of each batch. `batches[i]` clips `runs[i]`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         fonts: &mut TextEngine,
-        runs: &[Run<'_>],
+        runs: &[Vec<Run<'_>>],
         view: PageView,
-        bounds: [u32; 4],
+        batches: &[Batch],
         target: [u32; 2],
     ) -> Result<(), String> {
         self.viewport.update(
@@ -199,53 +200,74 @@ impl TextPainter {
         if self.shaped.len() > MAX_CACHED {
             self.shaped.clear();
         }
-        let keys: Vec<(FontKey, String)> = runs
-            .iter()
-            .map(|run| (FontKey::from(run.font), run.text.to_owned()))
-            .collect();
-        for (key, run) in keys.iter().zip(runs) {
-            if !self.shaped.contains_key(key) {
-                let buffer = fonts.shape(run.text, run.font);
-                self.shaped.insert(key.clone(), buffer);
-            }
+        while self.renderers.len() < batches.len() {
+            let renderer = TextRenderer::new(&mut self.atlas, device, Default::default(), None);
+            self.renderers.push(renderer);
         }
-        let [left, top, right, bottom] = bounds.map(|v| i32::try_from(v).unwrap_or(i32::MAX));
-        let areas = keys.iter().zip(runs).filter_map(|(key, run)| {
-            let buffer = self.shaped.get(key)?;
-            // Place the buffer so its own baseline lands on the layout's.
-            let line_y = buffer.layout_runs().next()?.line_y;
-            Some(TextArea {
-                buffer,
-                left: view.origin[0] + (run.x - view.scroll[0]) * view.scale,
-                top: view.origin[1] + (run.baseline - line_y - view.scroll[1]) * view.scale,
-                scale: view.scale,
-                bounds: TextBounds {
-                    left,
-                    top,
-                    right,
-                    bottom,
-                },
-                default_color: GlyphColor::rgba(run.color.r, run.color.g, run.color.b, run.color.a),
-                custom_glyphs: &[],
-            })
-        });
-        self.renderer
-            .prepare(
-                device,
-                queue,
-                &mut fonts.system,
-                &mut self.atlas,
-                &self.viewport,
-                areas,
-                &mut self.swash,
-            )
-            .map_err(|error| match error {
-                PrepareError::AtlasFull => "too much text to fit in the glyph atlas".to_owned(),
-            })
+        for ((batch, runs), renderer) in batches.iter().zip(runs).zip(&mut self.renderers) {
+            let keys: Vec<(FontKey, String)> = runs
+                .iter()
+                .map(|run| (FontKey::from(run.font), run.text.to_owned()))
+                .collect();
+            for (key, run) in keys.iter().zip(runs) {
+                if !self.shaped.contains_key(key) {
+                    let buffer = fonts.shape(run.text, run.font);
+                    self.shaped.insert(key.clone(), buffer);
+                }
+            }
+            let int = |v: u32| i32::try_from(v).unwrap_or(i32::MAX);
+            let [x, y, width, height] = batch.scissor;
+            let bounds = TextBounds {
+                left: int(x),
+                top: int(y),
+                right: int(x + width),
+                bottom: int(y + height),
+            };
+            let areas = keys.iter().zip(runs).filter_map(|(key, run)| {
+                let buffer = self.shaped.get(key)?;
+                // Place the buffer so its own baseline lands on the layout's.
+                let line_y = buffer.layout_runs().next()?.line_y;
+                Some(TextArea {
+                    buffer,
+                    left: view.origin[0] + (run.x - view.scroll[0]) * view.scale,
+                    top: view.origin[1] + (run.baseline - line_y - view.scroll[1]) * view.scale,
+                    scale: view.scale,
+                    bounds,
+                    default_color: GlyphColor::rgba(
+                        run.color.r,
+                        run.color.g,
+                        run.color.b,
+                        run.color.a,
+                    ),
+                    custom_glyphs: &[],
+                })
+            });
+            renderer
+                .prepare(
+                    device,
+                    queue,
+                    &mut fonts.system,
+                    &mut self.atlas,
+                    &self.viewport,
+                    areas,
+                    &mut self.swash,
+                )
+                .map_err(|error| match error {
+                    PrepareError::AtlasFull => "too much text to fit in the glyph atlas".to_owned(),
+                })?;
+        }
+        Ok(())
     }
 
-    pub(crate) fn render(&self, pass: &mut wgpu::RenderPass<'_>) -> Result<(), String> {
-        self.renderer
+    pub(crate) fn render(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        batch: usize,
+    ) -> Result<(), String> {
+        let Some(renderer) = self.renderers.get(batch) else {
+            return Ok(());
+        };
+        renderer
             .render(&self.atlas, &self.viewport, pass)
             .map_err(|e| e.to_string())
     }

@@ -30,7 +30,6 @@ pub(crate) struct Quads {
     bindings: wgpu::BindGroup,
     instances: wgpu::Buffer,
     capacity: usize,
-    count: u32,
 }
 
 fn instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
@@ -103,7 +102,6 @@ impl Quads {
             bindings,
             instances: instance_buffer(device, capacity),
             capacity,
-            count: 0,
         }
     }
 
@@ -121,13 +119,15 @@ impl Quads {
         let size = [target[0] as f32, target[1] as f32, 0.0, 0.0];
         queue.write_buffer(&self.screen, 0, bytemuck::cast_slice(&size));
         queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(quads));
-        self.count = quads.len() as u32;
     }
 
-    pub(crate) fn render(&self, pass: &mut wgpu::RenderPass<'_>) {
+    pub(crate) fn render(&self, pass: &mut wgpu::RenderPass<'_>, range: std::ops::Range<u32>) {
+        if range.is_empty() {
+            return;
+        }
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bindings, &[]);
         pass.set_vertex_buffer(0, self.instances.slice(..));
-        pass.draw(0..4, 0..self.count);
+        pass.draw(0..4, range);
     }
 }

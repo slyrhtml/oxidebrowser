@@ -93,6 +93,25 @@ pub(crate) fn expand(name: &str, value: &[Token]) -> Vec<(String, Vec<Token>)> {
 
     match name {
         "margin" | "padding" => sides(name, ""),
+        "inset" => {
+            let values = if global {
+                Some([value; 4])
+            } else {
+                four(&parts)
+            };
+            values.map_or_else(Vec::new, |values| {
+                SIDES
+                    .iter()
+                    .zip(values)
+                    .map(|(side, v)| one(side, v))
+                    .collect()
+            })
+        }
+        "overflow" => match parts[..] {
+            [_] => vec![one("overflow-x", value), one("overflow-y", value)],
+            [x, y] => vec![one("overflow-x", x), one("overflow-y", y)],
+            _ => Vec::new(),
+        },
         "border-width" => sides("border", "-width"),
         "border-style" => sides("border", "-style"),
         "border-color" => sides("border", "-color"),
@@ -276,6 +295,15 @@ fn copy(name: &str, from: &ComputedStyle, to: &mut ComputedStyle) {
         "min-width" => to.min_width = from.min_width,
         "max-width" => to.max_width = from.max_width,
         "min-height" => to.min_height = from.min_height,
+        "max-height" => to.max_height = from.max_height,
+        "position" => to.position = from.position,
+        "top" => to.offsets.top = from.offsets.top,
+        "right" => to.offsets.right = from.offsets.right,
+        "bottom" => to.offsets.bottom = from.offsets.bottom,
+        "left" => to.offsets.left = from.offsets.left,
+        "z-index" => to.z_index = from.z_index,
+        "overflow-x" => to.overflow_x = from.overflow_x,
+        "overflow-y" => to.overflow_y = from.overflow_y,
         "box-sizing" => to.border_box = from.border_box,
         "opacity" => to.transparent = from.transparent,
         _ if name.starts_with("margin-") => sides!(margin,),
@@ -492,6 +520,45 @@ fn set(style: &mut ComputedStyle, name: &str, value: &[Token], context: Context<
         "min-width" => style.min_width = size()?,
         "max-width" => style.max_width = size()?,
         "min-height" => style.min_height = size()?,
+        "max-height" => style.max_height = size()?,
+        "position" => {
+            style.position = match word? {
+                "static" => Position::Static,
+                "relative" => Position::Relative,
+                "absolute" => Position::Absolute,
+                "fixed" => Position::Fixed,
+                "sticky" | "-webkit-sticky" => Position::Sticky,
+                _ => return None,
+            }
+        }
+        "top" | "right" | "bottom" | "left" => {
+            // Unlike sizes, offsets may be negative.
+            let offset = match word {
+                Some("auto") => None,
+                _ => Some(length(single()?, units)?),
+            };
+            *edge(&mut style.offsets, name)? = offset;
+        }
+        "z-index" => {
+            style.z_index = match (word, value) {
+                (Some("auto"), _) => None,
+                (None, [Token::Number(n)]) if n.fract() == 0.0 => Some(*n as i32),
+                _ => return None,
+            }
+        }
+        "overflow-x" | "overflow-y" => {
+            let overflow = match word? {
+                "visible" => Overflow::Visible,
+                "hidden" | "clip" => Overflow::Hidden,
+                "auto" | "scroll" | "overlay" => Overflow::Scroll,
+                _ => return None,
+            };
+            if name == "overflow-x" {
+                style.overflow_x = overflow;
+            } else {
+                style.overflow_y = overflow;
+            }
+        }
         "box-sizing" => {
             style.border_box = match word? {
                 "border-box" => true,

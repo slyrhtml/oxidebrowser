@@ -67,12 +67,13 @@ impl Ui {
         renderer: &'a mut oxide_gpu::PageRenderer,
     ) -> Option<PageLayer<'a>> {
         let mut view = self.view?;
-        let (fonts, rendered, scroll) = self.pages.drawable(self.browser.tabs.active().id)?;
-        view.scroll = scroll;
+        let (fonts, rendered, state) = self.pages.drawable(self.browser.tabs.active().id)?;
+        view.scroll = state.scroll;
         Some(PageLayer {
             renderer,
             fonts,
             list: &rendered.display,
+            offsets: &state.offsets,
             view,
         })
     }
@@ -116,9 +117,8 @@ impl Ui {
 
         let colors = theme::palette(ui.ctx().theme());
         let hovered = response.hover_pos().and_then(|pos| {
-            let x = (pos.x - rect.min.x) / zoom + state.scroll[0];
-            let y = (pos.y - rect.min.y) / zoom + state.scroll[1];
-            rendered.link_at(x, y)
+            let point = [(pos.x - rect.min.x) / zoom, (pos.y - rect.min.y) / zoom];
+            rendered.link_at(point, state.scroll, size, &state.offsets)
         });
         if let Some(url) = hovered {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -174,8 +174,30 @@ impl Ui {
 
         if response.hovered() {
             let wheel = ui.input(|i| i.smooth_scroll_delta());
-            state.scroll[0] -= wheel.x / zoom;
-            state.scroll[1] -= wheel.y / zoom;
+            let delta = [-wheel.x / zoom, -wheel.y / zoom];
+            // A scrolling box under the pointer takes the wheel first.
+            let inner = response.hover_pos().and_then(|pos| {
+                let list = &state.rendered()?.display;
+                let placements = list.placements(state.scroll, size, &state.offsets);
+                let at = [
+                    (pos.x - rect.min.x) / zoom + state.scroll[0],
+                    (pos.y - rect.min.y) / zoom + state.scroll[1],
+                ];
+                list.scroller_at(at, delta, &placements, &state.offsets)
+            });
+            match inner {
+                Some((node, limit)) if delta != [0.0, 0.0] => {
+                    let offset = state.offsets.entry(node).or_default();
+                    for axis in 0..2 {
+                        offset[axis] = (offset[axis] + delta[axis]).clamp(0.0, limit[axis]);
+                    }
+                    ui.ctx().request_repaint();
+                }
+                _ => {
+                    state.scroll[0] += delta[0];
+                    state.scroll[1] += delta[1];
+                }
+            }
         }
         // Keys belong to the page unless something such as the address bar has
         // them.

@@ -1,0 +1,45 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Positioning and overflow</title>
+<style>
+  body { font-family: sans-serif; margin: 0 24px 24px; padding-top: 48px; }
+  header { position: fixed; top: 0; left: 0; right: 0; height: 36px; padding: 0 24px;
+           line-height: 36px; background: #222; color: white; z-index: 10; }
+  h2 { font-size: 1.1em; margin: 20px 0 8px; }
+  .stage { position: relative; height: 120px; background: #eee; }
+  .box { position: absolute; width: 130px; height: 60px; padding: 6px; color: white; }
+  #one { left: 20px; top: 20px; background: #c0392b; z-index: 2; }
+  #two { left: 90px; top: 40px; background: #2471a3; z-index: 1; }
+  .corner { position: absolute; right: 8px; bottom: 8px; background: #1e8449; color: white;
+            padding: 2px 8px; }
+  .nudged { position: relative; left: 30px; top: -4px; background: #f9e79f; }
+  .clip { width: 260px; height: 40px; overflow: hidden; border: 1px solid #888; }
+  .scroll { width: 260px; height: 80px; overflow: auto; border: 1px solid #888; padding: 4px; }
+  pre { overflow-x: auto; background: #f4f4f4; padding: 8px; width: 320px; }
+  .menu { position: relative; }
+  .menu div { position: absolute; top: 100%; left: 0; background: #fff; border: 1px solid #555;
+              padding: 6px 12px; }
+  .hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; }
+</style>
+<header>A fixed header stays put while the page scrolls</header>
+<h2>Absolute boxes ordered by z-index</h2>
+<div class="stage">
+  <div class="box" id="one">z-index 2, on top</div>
+  <div class="box" id="two">z-index 1, below</div>
+  <span class="corner">right and bottom</span>
+</div>
+<h2>Relative offset</h2>
+<p>Text before <span>and</span> after.</p>
+<div class="nudged">Moved right 30px and up 4px; the next block does not move.</div>
+<p>Next block.</p>
+<h2>overflow: hidden</h2>
+<div class="clip">Line one of a clipped box.<br>Line two is visible too.<br>Line three is cut off.<br>Line four never shows.</div>
+<h2>overflow: auto</h2>
+<div class="scroll">Scroll this box with the wheel.<br>Second line.<br>Third line.<br>Fourth line.<br>Fifth line.<br><a href="second.html">A link at the bottom</a>.</div>
+<pre>fn main() { println!("a long line of code that does not wrap and can be scrolled sideways"); }</pre>
+<h2>A menu over the text after it</h2>
+<div class="menu">Parent<div>This dropdown covers the paragraph below.</div></div>
+<p>This paragraph sits under the dropdown and must not show through it.</p>
+<p class="hidden">visually hidden text</p>
+<div style="height: 400px"></div>
+<p>The end.</p>

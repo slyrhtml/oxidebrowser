@@ -13,6 +13,24 @@ pub enum Display {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Position {
+    Static,
+    Relative,
+    Absolute,
+    Fixed,
+    /// Laid out as static: it does not stick yet.
+    Sticky,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Overflow {
+    Visible,
+    Hidden,
+    /// `scroll` and `auto`.
+    Scroll,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextAlign {
     Left,
     Center,
@@ -156,7 +174,15 @@ pub struct ComputedStyle {
     pub min_width: Option<Length>,
     pub max_width: Option<Length>,
     pub min_height: Option<Length>,
+    pub max_height: Option<Length>,
     pub border_box: bool,
+    pub position: Position,
+    /// `top`, `right`, `bottom` and `left`; `None` is `auto`.
+    pub offsets: Edges<Option<Length>>,
+    /// `None` is `auto`.
+    pub z_index: Option<i32>,
+    pub overflow_x: Overflow,
+    pub overflow_y: Overflow,
     /// True when `opacity` is zero. Partial opacity is not supported.
     pub transparent: bool,
 }
@@ -188,7 +214,13 @@ impl ComputedStyle {
             min_width: None,
             max_width: None,
             min_height: None,
+            max_height: None,
             border_box: false,
+            position: Position::Static,
+            offsets: Edges::all(None),
+            z_index: None,
+            overflow_x: Overflow::Visible,
+            overflow_y: Overflow::Visible,
             transparent: false,
         }
     }
@@ -219,6 +251,16 @@ impl ComputedStyle {
             LineHeight::Factor(f) => self.font_size * f,
             LineHeight::Px(px) => px,
         }
+    }
+
+    /// Whether the box is taken out of normal flow.
+    pub fn out_of_flow(&self) -> bool {
+        matches!(self.position, Position::Absolute | Position::Fixed)
+    }
+
+    /// Whether content outside the box is cut off.
+    pub fn clips(&self) -> bool {
+        self.overflow_x != Overflow::Visible || self.overflow_y != Overflow::Visible
     }
 
     pub fn border_width(&self) -> Edges<f32> {

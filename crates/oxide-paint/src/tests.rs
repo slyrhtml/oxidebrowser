@@ -1,0 +1,150 @@
+use oxide_css::{MediaContext, Stylesheet};
+use oxide_layout::TextMeasurer;
+use oxide_style::style_document;
+
+use super::*;
+
+/// Every character is half as wide as the font size.
+struct Fixed;
+
+impl TextMeasurer for Fixed {
+    fn width(&mut self, text: &str, font: Font) -> f32 {
+        text.chars().count() as f32 * font.size / 2.0
+    }
+}
+
+fn run(css: &str, html: &str) -> (Document, DisplayList) {
+    let doc = oxide_html::parse(html);
+    let base = "body { margin: 0; font-size: 10px; line-height: 1 }";
+    let sheets = [Stylesheet::parse(base), Stylesheet::parse(css)];
+    let styles = style_document(&doc, &sheets, &MediaContext::default());
+    let layout = oxide_layout::layout(&doc, &styles, (400.0, 300.0), &mut Fixed);
+    let list = paint(&doc, &styles, &layout);
+    (doc, list)
+}
+
+const RED: Color = Color::rgb(255, 0, 0);
+const GREEN: Color = Color::rgb(0, 128, 0);
+const BLUE: Color = Color::rgb(0, 0, 255);
+
+/// The order in which colored boxes and words are painted.
+fn order(list: &DisplayList) -> Vec<String> {
+    list.items
+        .iter()
+        .filter_map(|item| match item {
+            DisplayItem::Rect { color, .. } => [(RED, "red"), (GREEN, "green"), (BLUE, "blue")]
+                .iter()
+                .find(|c| c.0 == *color)
+                .map(|c| c.1.to_owned()),
+            DisplayItem::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn block_backgrounds_come_before_text_and_positioned_boxes_after() {
+    let (_, list) = run(
+        "#a { background: red; position: relative }
+         #b { background: green } #c { background: blue }",
+        "<div id=a>one</div><div id=b>two</div><div id=c>three</div>",
+    );
+    assert_eq!(
+        order(&list),
+        ["green", "blue", "two", "three", "red", "one"]
+    );
+}
+
+#[test]
+fn z_index_orders_stacking_contexts() {
+    let (_, list) = run(
+        "div { position: absolute; top: 0; width: 10px; height: 10px }
+         #top { z-index: 5; background: red }
+         #under { z-index: -1; background: green }
+         #nested { z-index: 1 }
+         #inner { z-index: 100; background: blue }",
+        "<div id=top></div><div id=under></div>\
+         <div id=nested><div id=inner></div></div>text",
+    );
+    // A high z-index cannot escape a lower stacking context.
+    assert_eq!(order(&list), ["green", "text", "blue", "red"]);
+}
+
+#[test]
+fn overflow_clips_drawing_clicks_and_page_height() {
+    let (doc, list) = run(
+        "#box { height: 20px; width: 100px; overflow: hidden }
+         a { display: block; height: 30px }",
+        "<div id=box><a href=x>first</a><a id=second href=y>second</a></div>",
+    );
+    assert_eq!(list.height, 20.0);
+    let placements = list.placements([0.0, 0.0], [400.0, 300.0], &ScrollOffsets::new());
+    assert!(list.link_at([2.0, 5.0], &placements).is_some());
+    assert_eq!(list.link_at([2.0, 35.0], &placements), None);
+    assert_eq!(
+        list.scroller_at([2.0, 5.0], [0.0, 1.0], &placements, &ScrollOffsets::new()),
+        None
+    );
+    assert!(doc.element_by_id("second").is_some());
+}
+
+#[test]
+fn scroll_boxes_move_their_content() {
+    let (doc, list) = run(
+        "#box { height: 20px; width: 100px; overflow: auto }
+         a { display: block; height: 30px }",
+        "<div id=box><a href=x>first</a><a id=second href=y>second</a></div>",
+    );
+    let (node, max) = (doc.element_by_id("box").unwrap(), [0.0, 40.0]);
+    let mut offsets = ScrollOffsets::new();
+    let placements = list.placements([0.0, 0.0], [400.0, 300.0], &offsets);
+    assert_eq!(
+        list.scroller_at([2.0, 5.0], [0.0, 1.0], &placements, &offsets),
+        Some((node, max))
+    );
+    assert_eq!(
+        list.scroller_at([2.0, 5.0], [0.0, -1.0], &placements, &offsets),
+        None
+    );
+
+    offsets.insert(node, [0.0, 30.0]);
+    let placements = list.placements([0.0, 0.0], [400.0, 300.0], &offsets);
+    assert_eq!(
+        list.link_at([2.0, 5.0], &placements),
+        doc.element_by_id("second")
+    );
+}
+
+#[test]
+fn fixed_boxes_stay_put_and_cover_links() {
+    let (doc, list) = run(
+        "#bar { position: fixed; top: 0; left: 0; width: 400px; height: 20px;
+                background: red }
+         p { margin: 0; height: 1000px }",
+        "<div id=bar></div><p><a href=x>link</a></p>",
+    );
+    assert_eq!(list.height, 1000.0);
+    let offsets = ScrollOffsets::new();
+    let at_top = list.placements([0.0, 0.0], [400.0, 300.0], &offsets);
+    assert_eq!(
+        list.link_at([2.0, 5.0], &at_top),
+        None,
+        "covered by the bar"
+    );
+    // Scrolled down, the bar has moved with the viewport and the link has not.
+    let scrolled = list.placements([0.0, 100.0], [400.0, 300.0], &offsets);
+    assert_eq!(
+        list.link_at([2.0, 5.0], &scrolled),
+        doc.elements_by_tag("a").next()
+    );
+}
+
+#[test]
+fn overflow_on_the_body_does_not_clip() {
+    let (_, list) = run(
+        "html, body { height: 100%; overflow: hidden }",
+        "<div style='height:900px'></div>",
+    );
+    assert!(list.frames.is_empty());
+    assert_eq!(list.height, 900.0);
+}

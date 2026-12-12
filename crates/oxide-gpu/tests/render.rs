@@ -3,7 +3,7 @@
 
 use oxide_gpu::{PageRenderer, PageView, TextEngine};
 use oxide_layout::{Font, Rect};
-use oxide_paint::{DisplayItem, DisplayList};
+use oxide_paint::{DisplayItem, DisplayList, ScrollOffsets};
 use oxide_style::{Color, FontFamily};
 
 const SIZE: u32 = 64;
@@ -64,8 +64,32 @@ fn draws_boxes_and_text() {
                 },
                 color: Color::BLACK,
             },
+            DisplayItem::Text {
+                x: 2.0,
+                baseline: 124.0,
+                width: 28.0,
+                text: "MM".to_owned(),
+                font: Font {
+                    size: 14.0,
+                    weight: 700,
+                    italic: false,
+                    family: FontFamily::SansSerif,
+                },
+                color: Color::BLACK,
+            },
+            DisplayItem::Rect {
+                rect: Rect {
+                    x: 0.0,
+                    y: 108.0,
+                    width: 32.0,
+                    height: 20.0,
+                },
+                color: red,
+                radius: 0.0,
+            },
         ],
-        links: Vec::new(),
+        frames: Vec::new(),
+        hits: Vec::new(),
         width: f32::from(SIZE as u8),
         height: 200.0,
     };
@@ -79,7 +103,15 @@ fn draws_boxes_and_text() {
         scroll: [0.0, 100.0],
     };
     renderer
-        .prepare(&device, &queue, &mut fonts, &list, view, [SIZE, SIZE])
+        .prepare(
+            &device,
+            &queue,
+            &mut fonts,
+            &list,
+            &ScrollOffsets::new(),
+            view,
+            [SIZE, SIZE],
+        )
         .unwrap();
 
     let view = texture.create_view(&Default::default());
@@ -120,7 +152,9 @@ fn draws_boxes_and_text() {
     let data = buffer.get_mapped_range(..);
     let pixel = |x: u32, y: u32| &data[((y * SIZE + x) * 4) as usize..][..3];
 
-    assert_eq!(pixel(8, 8), [255, 0, 0], "inside the box");
+    assert_eq!(pixel(8, 4), [255, 0, 0], "inside the box");
+    let covered = (10..28).all(|y| (0..32).all(|x| pixel(x, y) == [255, 0, 0]));
+    assert!(covered, "a later box must cover earlier text");
     assert_eq!(pixel(48, 8), [255, 255, 255], "canvas beside the box");
     let dark = (36..64)
         .flat_map(|y| (0..SIZE).map(move |x| (x, y)))

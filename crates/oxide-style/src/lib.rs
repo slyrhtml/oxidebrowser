@@ -16,7 +16,7 @@ use oxide_dom::{Document, NodeId};
 
 pub use computed::{
     Border, ComputedStyle, CustomProperties, Decoration, Display, Edges, FontFamily, LineHeight,
-    ListStyle, TextAlign, TextTransform, WhiteSpace,
+    ListStyle, Overflow, Position, TextAlign, TextTransform, WhiteSpace,
 };
 pub use matching::matches;
 pub use values::{Color, Length};
@@ -276,6 +276,18 @@ fn compute(declarations: &[&Declaration], context: Context<'_>) -> ComputedStyle
     }
     for (name, value) in longhands.iter().filter(|(n, _)| !early(n)) {
         apply(&mut style, name, value, context);
+    }
+    // A box cannot be clipped on one axis and spill on the other.
+    if style.clips() {
+        for overflow in [&mut style.overflow_x, &mut style.overflow_y] {
+            if *overflow == Overflow::Visible {
+                *overflow = Overflow::Scroll;
+            }
+        }
+    }
+    // A box out of flow is block level whatever it was.
+    if style.out_of_flow() && style.display == Display::Inline {
+        style.display = Display::Block;
     }
     style
 }

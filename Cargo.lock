@@ -2450,7 +2450,9 @@ dependencies = [
 name = "oxide-paint"
 version = "0.1.0"
 dependencies = [
+ "oxide-css",
  "oxide-dom",
+ "oxide-html",
  "oxide-layout",
  "oxide-style",
 ]

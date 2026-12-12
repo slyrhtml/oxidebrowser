@@ -32,6 +32,8 @@ pub(crate) struct Span {
 pub(crate) enum InlineItem {
     Text(String, Span),
     Break,
+    /// A positioned box, kept where it would have been.
+    OutOfFlow(Box<LayoutBox>),
     /// Horizontal margin and padding of an inline element.
     Gap(f32, Span),
     Anchor(NodeId),
@@ -69,7 +71,7 @@ impl Pending {
             }
             InlineItem::Break => true,
             InlineItem::Gap(width, _) => *width != 0.0,
-            InlineItem::Anchor(_) => false,
+            InlineItem::Anchor(_) | InlineItem::OutOfFlow(_) => false,
         })
     }
 }
@@ -174,6 +176,13 @@ impl Builder<'_> {
         let Some(element) = self.doc.element(node) else {
             return;
         };
+        if style.out_of_flow() {
+            let positioned = self.block(node, style, parent.link, marker);
+            pending
+                .items
+                .push(InlineItem::OutOfFlow(Box::new(positioned)));
+            return;
+        }
         let inline = style.display == Display::Inline;
         if !inline || self.contains_block(node) {
             flush(pending, &parent.style, blocks);
@@ -234,9 +243,10 @@ impl Builder<'_> {
     /// as a block here.
     fn contains_block(&self, node: NodeId) -> bool {
         self.doc.children(node).iter().any(|&child| {
-            self.styles
-                .get(child)
-                .is_some_and(|style| style.display != Display::Inline || self.contains_block(child))
+            self.styles.get(child).is_some_and(|style| {
+                !style.out_of_flow()
+                    && (style.display != Display::Inline || self.contains_block(child))
+            })
         })
     }
 }
@@ -244,10 +254,19 @@ impl Builder<'_> {
 /// Wraps pending inline content in an anonymous block.
 fn flush(pending: &mut Pending, parent: &Arc<ComputedStyle>, blocks: &mut Vec<LayoutBox>) {
     if !pending.has_content() {
-        // Anchors must survive for fragment navigation.
+        // Positioned boxes stand alone here. Anchors must survive for fragment
+        // navigation.
         pending
             .items
-            .retain(|item| matches!(item, InlineItem::Anchor(_)));
+            .retain(|item| matches!(item, InlineItem::Anchor(_) | InlineItem::OutOfFlow(_)));
+        let (positioned, anchors): (Vec<_>, Vec<_>) = std::mem::take(&mut pending.items)
+            .into_iter()
+            .partition(|item| matches!(item, InlineItem::OutOfFlow(_)));
+        pending.items = anchors;
+        blocks.extend(positioned.into_iter().filter_map(|item| match item {
+            InlineItem::OutOfFlow(positioned) => Some(*positioned),
+            _ => None,
+        }));
         return;
     }
     let mut style = ComputedStyle::inherited(parent);

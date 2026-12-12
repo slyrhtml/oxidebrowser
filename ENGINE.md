@@ -8,7 +8,7 @@ let engine = oxide_engine::Engine::new();
 let page = engine.load(&Request { url, from: None })?;
 // CPU work: repeat when the viewport changes. `fonts` implements TextMeasurer.
 let rendered = page.render(&media, &mut fonts);
-// rendered.display (draw list), rendered.links, rendered.anchors
+// rendered.display (draw list), rendered.link_at(..), rendered.anchors
 ```
 
 This is an early interface and will change. There is no incremental
@@ -30,8 +30,11 @@ invalidation: any viewport change restyles and lays out the whole document.
 
 - Text is measured and shaped by the same code, so layout and drawing agree.
   Baselines assume an ascent of 0.8 em rather than reading font metrics.
-- All boxes are drawn before all text. Normal flow never overlaps, but this has
-  to change before positioning and stacking contexts.
+- The display list is in CSS painting order. The GPU draws it in batches, each
+  its boxes then its text, and starts a new batch when the clip changes or a box
+  must cover earlier text.
+- Scroll positions are not part of layout. The display list records clip, scroll
+  and fixed regions, and positions are applied when drawing and hit testing.
 - An inline element containing a block is treated as a block.
 - Table rows are blocks with inline cells until table layout exists.
 

@@ -7,6 +7,7 @@ pub struct PageLayer<'a> {
     pub renderer: &'a mut PageRenderer,
     pub fonts: &'a mut TextEngine,
     pub list: &'a oxide_engine::DisplayList,
+    pub offsets: &'a oxide_engine::ScrollOffsets,
     pub view: PageView,
 }
 
@@ -74,6 +75,7 @@ pub fn paint(
             &gpu.queue,
             page.fonts,
             page.list,
+            page.offsets,
             page.view,
             target.size_px,
         );

@@ -1,8 +1,14 @@
 //! Turns a layout into a flat list of drawing commands, in painting order.
 
+mod frames;
+
+use std::collections::HashMap;
+
 use oxide_dom::{Document, NodeId};
 use oxide_layout::{BoxFragment, Content, Font, Layout, Rect, TextRun};
-use oxide_style::{Color, Edges, StyleTree};
+use oxide_style::{Color, Edges, Position, StyleTree};
+
+pub use frames::{Frame, FrameKind, Hit, Placement, ScrollOffsets, intersect};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum DisplayItem {
@@ -25,6 +31,10 @@ pub enum DisplayItem {
         font: Font,
         color: Color,
     },
+    /// The items that follow belong to this frame, or to none.
+    Frame(Option<usize>),
+    /// Where the scroll position of a scroll frame should be shown.
+    ScrollIndicator(usize),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -32,8 +42,10 @@ pub struct DisplayList {
     /// The color behind the whole page.
     pub canvas: Color,
     pub items: Vec<DisplayItem>,
-    /// Clickable areas and the `<a>` element each belongs to.
-    pub links: Vec<(Rect, NodeId)>,
+    /// Clipped, scrolling and fixed regions. Parents come before children.
+    pub frames: Vec<Frame>,
+    /// What can be clicked, and what covers it, in painting order.
+    pub hits: Vec<Hit>,
     /// How far the content reaches.
     pub width: f32,
     pub height: f32,
@@ -58,28 +70,103 @@ pub fn paint(doc: &Document, styles: &StyleTree, layout: &Layout) -> DisplayList
     let canvas = background(root).or_else(|| background(body));
 
     let mut painter = Painter {
+        doc,
         list: DisplayList {
             canvas: canvas.map_or(Color::WHITE, |c| c.1),
             items: Vec::new(),
-            links: Vec::new(),
+            frames: Vec::new(),
+            hits: Vec::new(),
             width: 0.0,
             height: 0.0,
         },
         canvas_owner: canvas.and_then(|c| c.0),
+        // Their overflow applies to the viewport, not to the box.
+        viewport_elements: [root, body],
+        current: None,
+        clips: HashMap::new(),
     };
     if let Some(root) = &layout.root {
-        painter.fragment(root);
+        painter.stacking_context(root, None);
+        painter.switch(None);
     }
     painter.list
 }
 
-struct Painter {
-    list: DisplayList,
-    canvas_owner: Option<NodeId>,
+/// A positioned box and the frame it is painted in.
+struct Entry<'a> {
+    fragment: &'a BoxFragment,
+    frame: Option<usize>,
 }
 
-impl Painter {
+impl Entry<'_> {
+    fn z(&self) -> i32 {
+        self.fragment.style.z_index.unwrap_or(0)
+    }
+}
+
+struct Painter<'a> {
+    doc: &'a Document,
+    list: DisplayList,
+    canvas_owner: Option<NodeId>,
+    viewport_elements: [Option<NodeId>; 2],
+    /// The frame of the last item emitted.
+    current: Option<usize>,
+    /// The frame made for each box that has one.
+    clips: HashMap<*const BoxFragment, usize>,
+}
+
+fn positioned(fragment: &BoxFragment) -> bool {
+    // Sticky boxes are laid out as static, so they paint as static too.
+    !matches!(fragment.style.position, Position::Static | Position::Sticky)
+}
+
+/// How far the content of a box reaches, not looking inside boxes that clip.
+fn extent(fragment: &BoxFragment, right: &mut f32, bottom: &mut f32) {
+    let mut add = |rect: Rect| {
+        *right = right.max(rect.right());
+        *bottom = bottom.max(rect.bottom());
+    };
+    match &fragment.content {
+        Content::Lines(lines) => lines.iter().for_each(|line| add(line.rect)),
+        Content::Boxes(children) => {
+            for child in children {
+                add(child.rect);
+            }
+        }
+    }
+    for child in &fragment.positioned {
+        add(child.rect);
+    }
+    if let Content::Boxes(children) = &fragment.content {
+        for child in children.iter().filter(|c| !c.style.clips()) {
+            extent(child, right, bottom);
+        }
+    }
+    for child in fragment.positioned.iter().filter(|c| !c.style.clips()) {
+        extent(child, right, bottom);
+    }
+}
+
+impl<'a> Painter<'a> {
+    fn switch(&mut self, frame: Option<usize>) {
+        if self.current != frame {
+            self.current = frame;
+            self.list.items.push(DisplayItem::Frame(frame));
+        }
+    }
+
+    /// Records that content reaches `rect`, so the page can scroll to it.
     fn extend(&mut self, rect: Rect) {
+        let rect = match self.current {
+            None => rect,
+            Some(frame) => match self.list.page_clip(frame) {
+                Some(clip) => match intersect(rect, clip) {
+                    Some(visible) => visible,
+                    None => return,
+                },
+                None => return,
+            },
+        };
         self.list.width = self.list.width.max(rect.right());
         self.list.height = self.list.height.max(rect.bottom());
     }
@@ -94,29 +181,217 @@ impl Painter {
         }
     }
 
-    fn fragment(&mut self, fragment: &BoxFragment) {
+    /// The frame that the content of a box is painted in.
+    fn content_frame(&mut self, fragment: &BoxFragment, frame: Option<usize>) -> Option<usize> {
         let style = &fragment.style;
-        // Zero opacity hides the whole subtree.
-        if style.transparent {
+        if !style.clips() || self.viewport_elements.contains(&fragment.node) {
+            return frame;
+        }
+        let key = std::ptr::from_ref(fragment);
+        if let Some(&made) = self.clips.get(&key) {
+            return Some(made);
+        }
+        let border = style.border_width();
+        let inside = Rect {
+            x: fragment.rect.x + border.left,
+            y: fragment.rect.y + border.top,
+            width: (fragment.rect.width - border.left - border.right).max(0.0),
+            height: (fragment.rect.height - border.top - border.bottom).max(0.0),
+        };
+        let scrolls = |overflow| overflow == oxide_style::Overflow::Scroll;
+        let kind = match fragment.node {
+            Some(node) if scrolls(style.overflow_x) || scrolls(style.overflow_y) => {
+                let (mut right, mut bottom) = (inside.x, inside.y);
+                extent(fragment, &mut right, &mut bottom);
+                let padding_right = style.padding.right.resolve(inside.width);
+                let padding_bottom = style.padding.bottom.resolve(inside.width);
+                let over = |end: f32, start: f32, size: f32, scrolls: bool| {
+                    if scrolls {
+                        (end - start - size).max(0.0)
+                    } else {
+                        0.0
+                    }
+                };
+                FrameKind::Scroll {
+                    node,
+                    max: [
+                        over(
+                            right + padding_right,
+                            inside.x,
+                            inside.width,
+                            scrolls(style.overflow_x),
+                        ),
+                        over(
+                            bottom + padding_bottom,
+                            inside.y,
+                            inside.height,
+                            scrolls(style.overflow_y),
+                        ),
+                    ],
+                }
+            }
+            _ => FrameKind::Clip,
+        };
+        let made = self.list.frames.len();
+        self.list.frames.push(Frame {
+            parent: frame,
+            rect: inside,
+            kind,
+        });
+        self.clips.insert(key, made);
+        Some(made)
+    }
+
+    /// The frame for a fixed box, which ignores scrolling and clipping.
+    fn fixed_frame(&mut self) -> usize {
+        self.list.frames.push(Frame {
+            parent: None,
+            rect: Rect::default(),
+            kind: FrameKind::Fixed,
+        });
+        self.list.frames.len() - 1
+    }
+
+    /// Finds the positioned boxes that paint as part of one stacking context.
+    fn collect<'b>(
+        &mut self,
+        fragment: &'b BoxFragment,
+        frame: Option<usize>,
+        entries: &mut Vec<Entry<'b>>,
+    ) {
+        if fragment.style.transparent {
             return;
         }
-        self.extend(fragment.rect);
-        if style.visible {
-            if fragment.node.is_none() || fragment.node != self.canvas_owner {
-                self.rect(fragment.rect, style.background, style.border_radius);
+        let inner = self.content_frame(fragment, frame);
+        let children = match &fragment.content {
+            Content::Boxes(children) => children.as_slice(),
+            Content::Lines(_) => &[],
+        };
+        for child in children.iter().chain(&fragment.positioned) {
+            if positioned(child) {
+                let frame = if child.style.position == Position::Fixed {
+                    Some(self.fixed_frame())
+                } else {
+                    inner
+                };
+                entries.push(Entry {
+                    fragment: child,
+                    frame,
+                });
+                // A box with its own z-index keeps its descendants to itself.
+                if child.style.z_index.is_none() {
+                    self.collect(child, frame, entries);
+                }
+            } else {
+                self.collect(child, inner, entries);
             }
-            self.border(fragment);
         }
+    }
+
+    /// Paints a box and everything that stacks with it.
+    fn stacking_context(&mut self, fragment: &BoxFragment, frame: Option<usize>) {
+        // Zero opacity hides the whole subtree.
+        if fragment.style.transparent {
+            return;
+        }
+        let mut entries = Vec::new();
+        self.collect(fragment, frame, &mut entries);
+        // Document order within a z-index.
+        entries.sort_by_key(|e| (e.z(), e.fragment.node.map(NodeId::index)));
+        let above = entries.partition_point(|e| e.z() < 0);
+
+        self.background(fragment, frame);
+        for entry in &entries[..above] {
+            self.positioned(entry);
+        }
+        self.contents(fragment, frame);
+        for entry in &entries[above..] {
+            self.positioned(entry);
+        }
+    }
+
+    fn positioned(&mut self, entry: &Entry<'_>) {
+        if entry.fragment.style.z_index.is_some() {
+            self.stacking_context(entry.fragment, entry.frame);
+        } else if !entry.fragment.style.transparent {
+            self.background(entry.fragment, entry.frame);
+            self.contents(entry.fragment, entry.frame);
+        }
+    }
+
+    /// A box's own background and border.
+    fn background(&mut self, fragment: &BoxFragment, frame: Option<usize>) {
+        let style = &fragment.style;
+        self.switch(frame);
+        self.extend(fragment.rect);
+        if !style.visible {
+            return;
+        }
+        let owns_canvas = fragment.node.is_some() && fragment.node == self.canvas_owner;
+        if !owns_canvas {
+            self.rect(fragment.rect, style.background, style.border_radius);
+        }
+        self.border(fragment);
+        // A positioned box with a background hides what is under it from
+        // clicks, unless it is inside a link itself.
+        if positioned(fragment) && style.background.a > 0 {
+            self.list.hits.push(Hit {
+                rect: fragment.rect,
+                frame,
+                link: self.enclosing_link(fragment.node),
+            });
+        }
+    }
+
+    fn enclosing_link(&self, node: Option<NodeId>) -> Option<NodeId> {
+        let mut node = node;
+        while let Some(current) = node {
+            if let Some(element) = self.doc.element(current)
+                && element.name == "a"
+                && element.attr("href").is_some()
+            {
+                return Some(current);
+            }
+            node = self.doc.parent(current);
+        }
+        None
+    }
+
+    /// Everything inside a box that is not positioned: first the backgrounds of
+    /// the blocks, then their text, so no block covers another's text.
+    fn contents(&mut self, fragment: &BoxFragment, frame: Option<usize>) {
+        self.block_backgrounds(fragment, frame);
+        self.text(fragment, frame);
+    }
+
+    fn block_backgrounds(&mut self, fragment: &BoxFragment, frame: Option<usize>) {
+        let inner = self.content_frame(fragment, frame);
+        if let Content::Boxes(children) = &fragment.content {
+            for child in children {
+                if !positioned(child) && !child.style.transparent {
+                    self.background(child, inner);
+                    self.block_backgrounds(child, inner);
+                }
+            }
+        }
+    }
+
+    fn text(&mut self, fragment: &BoxFragment, frame: Option<usize>) {
         if let Some(marker) = &fragment.marker {
+            self.switch(frame);
             self.run(marker);
         }
+        let inner = self.content_frame(fragment, frame);
         match &fragment.content {
             Content::Boxes(children) => {
                 for child in children {
-                    self.fragment(child);
+                    if !positioned(child) && !child.style.transparent {
+                        self.text(child, inner);
+                    }
                 }
             }
             Content::Lines(lines) => {
+                self.switch(inner);
                 for line in lines {
                     self.extend(line.rect);
                     // All backgrounds first, so none covers a neighbor's text.
@@ -125,12 +400,22 @@ impl Painter {
                     }
                     for run in &line.runs {
                         if let Some(link) = run.link.filter(|_| run.visible) {
-                            self.list.links.push((text_box(run), link));
+                            self.list.hits.push(Hit {
+                                rect: text_box(run),
+                                frame: inner,
+                                link: Some(link),
+                            });
                         }
                         self.run(run);
                     }
                 }
             }
+        }
+        if let Some(made) = inner.filter(|_| inner != frame)
+            && matches!(self.list.frames[made].kind, FrameKind::Scroll { .. })
+        {
+            self.switch(frame);
+            self.list.items.push(DisplayItem::ScrollIndicator(made));
         }
     }
 
@@ -198,3 +483,6 @@ fn text_box(run: &TextRun) -> Rect {
         height: run.font.size * 1.1,
     }
 }
+
+#[cfg(test)]
+mod tests;

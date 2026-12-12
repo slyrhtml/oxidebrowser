@@ -2,12 +2,15 @@
 //!
 //! Coordinates are CSS pixels from the top left of the document. Supported:
 //! block flow with margin collapsing between siblings and with parents, the box
-//! model, auto margins, width limits, line breaking and list markers. Flexbox,
-//! grid, tables, floats and positioning are not implemented.
+//! model, auto margins, size limits, line breaking, list markers and relative,
+//! absolute and fixed positioning. Flexbox, grid, tables and floats are not
+//! implemented.
 
 mod block;
 mod boxes;
 mod inline;
+mod intrinsic;
+mod positioned;
 
 use std::sync::Arc;
 
@@ -102,6 +105,40 @@ pub struct BoxFragment {
     pub style: Arc<ComputedStyle>,
     pub marker: Option<TextRun>,
     pub content: Content,
+    /// Absolutely and fixed positioned boxes placed against this one.
+    pub positioned: Vec<BoxFragment>,
+}
+
+impl BoxFragment {
+    /// Moves the box and everything in it.
+    fn translate(&mut self, dx: f32, dy: f32) {
+        self.rect.x += dx;
+        self.rect.y += dy;
+        if let Some(marker) = &mut self.marker {
+            marker.x += dx;
+            marker.baseline += dy;
+        }
+        match &mut self.content {
+            Content::Boxes(children) => {
+                for child in children {
+                    child.translate(dx, dy);
+                }
+            }
+            Content::Lines(lines) => {
+                for line in lines {
+                    line.rect.x += dx;
+                    line.rect.y += dy;
+                    for run in &mut line.runs {
+                        run.x += dx;
+                        run.baseline += dy;
+                    }
+                }
+            }
+        }
+        for child in &mut self.positioned {
+            child.translate(dx, dy);
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -112,20 +149,18 @@ pub struct Layout {
     pub anchors: Vec<(NodeId, f32)>,
 }
 
-/// Lays a styled document out in a viewport of the given width.
+/// Lays a styled document out in a viewport of the given size.
 pub fn layout(
     doc: &Document,
     styles: &StyleTree,
-    viewport_width: f32,
+    viewport: (f32, f32),
     measurer: &mut dyn TextMeasurer,
 ) -> Layout {
     let mut anchors = Vec::new();
-    let root = boxes::build(doc, styles).map(|tree| {
-        block::Context {
-            measurer,
-            anchors: &mut anchors,
-        }
-        .root(&tree, viewport_width.max(1.0))
+    let tree = boxes::build(doc, styles);
+    let root = tree.as_ref().map(|tree| {
+        let viewport = (viewport.0.max(1.0), viewport.1.max(1.0));
+        block::Context::new(measurer, &mut anchors, viewport).root(tree)
     });
     Layout { root, anchors }
 }

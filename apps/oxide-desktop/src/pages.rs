@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use oxide_engine::{MediaContext, Page, Rendered, Request, Url};
+use oxide_engine::{MediaContext, Page, Rendered, Request, ScrollOffsets, Url};
 use oxide_gpu::TextEngine;
 
 use crate::{
@@ -31,6 +31,8 @@ pub struct PageState {
     rendered: Option<(LayoutKey, Rendered)>,
     /// Top left of the visible part, in CSS pixels.
     pub scroll: [f32; 2],
+    /// Scroll positions of boxes inside the page.
+    pub offsets: ScrollOffsets,
     /// A fragment to scroll to once there is a layout.
     fragment: Option<String>,
 }
@@ -159,6 +161,7 @@ impl Pages {
             state.loading = false;
             state.rendered = None;
             state.scroll = [0.0, 0.0];
+            state.offsets.clear();
             browser.titles.remove(&loaded.tab);
             match loaded.result {
                 Ok(page) => {
@@ -230,9 +233,9 @@ impl Pages {
     }
 
     /// The fonts and the tab's layout, for drawing.
-    pub fn drawable(&mut self, tab: TabId) -> Option<(&mut TextEngine, &Rendered, [f32; 2])> {
+    pub fn drawable(&mut self, tab: TabId) -> Option<(&mut TextEngine, &Rendered, &PageState)> {
         let state = self.states.get(&tab)?;
         let (_, rendered) = state.rendered.as_ref()?;
-        Some((self.fonts.as_mut()?, rendered, state.scroll))
+        Some((self.fonts.as_mut()?, rendered, state))
     }
 }

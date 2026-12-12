@@ -51,8 +51,12 @@ fn the_index_fixture_renders() {
     assert!(!text.contains("must never appear"));
     assert!(!text.contains("--accent"), "stylesheets are not shown");
 
-    let targets: Vec<&str> = rendered.links.iter().map(|(_, u)| u.as_str()).collect();
-    assert!(targets.contains(&fixture("second.html").as_str()));
+    let (offsets, size) = (Default::default(), [800.0, 600.0]);
+    let found = rendered.display.hits.iter().any(|hit| {
+        let point = [hit.rect.x + 1.0, hit.rect.y + 1.0];
+        rendered.link_at(point, [0.0, 0.0], size, &offsets) == Some(&fixture("second.html"))
+    });
+    assert!(found, "the link to the second page can be clicked");
     assert!(rendered.anchor("details").unwrap() > 500.0);
     assert_eq!(rendered.anchor("top"), Some(0.0));
     assert_eq!(rendered.anchor("nowhere"), None);
