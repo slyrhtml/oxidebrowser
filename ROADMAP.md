@@ -16,12 +16,11 @@
 
 ## Phase 3
 
-Done: `overflow`, positioning, floats, `inline-block` and flexbox.
+Done: `overflow`, positioning, floats, `inline-block`, flexbox and tables.
 
 Next, in order:
 
-1. Table layout
-2. Images
-3. Forms
-4. Move layout off the window thread and restyle only what changed
-5. Fuzz the parsers
+1. Images
+2. Forms
+3. Move layout off the window thread and restyle only what changed
+4. Fuzz the parsers

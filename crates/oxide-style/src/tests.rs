@@ -196,3 +196,18 @@ fn long_descendant_chains_do_not_backtrack_exponentially() {
     let body = format!("{}<p id=t>x", "<div>".repeat(200));
     assert_eq!(style_of(&css, &body).color, Color::BLACK);
 }
+
+#[test]
+fn tables_reset_text_styles_only_without_a_doctype() {
+    let body = "<center><table><tr><td id=c>x</td></tr></table></center>";
+    let align = |html: &str| {
+        let doc = oxide_html::parse(html);
+        let styles = style_document(&doc, &[], &MediaContext::default());
+        styles
+            .get(doc.element_by_id("c").unwrap())
+            .unwrap()
+            .text_align
+    };
+    assert_eq!(align(body), TextAlign::Left);
+    assert_eq!(align(&format!("<!DOCTYPE html>{body}")), TextAlign::Center);
+}

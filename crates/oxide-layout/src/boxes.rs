@@ -6,12 +6,16 @@ use std::sync::Arc;
 use oxide_dom::{Document, Element, NodeData, NodeId};
 use oxide_style::{Color, ComputedStyle, Display, Float, Length, ListStyle, StyleTree};
 
+use crate::table;
+
 #[derive(Debug)]
 pub(crate) struct LayoutBox {
     pub node: Option<NodeId>,
     pub style: Arc<ComputedStyle>,
     pub marker: Option<String>,
     pub content: BoxContent,
+    /// Columns and rows a table cell covers.
+    pub span: (u16, u16),
 }
 
 #[derive(Debug)]
@@ -113,18 +117,33 @@ impl Builder<'_> {
         } else {
             self.children(node, &span, &mut pending, &mut blocks);
         }
-        let content = if blocks.is_empty() && !flex {
+        // Tables and rows hold only boxes, so stray text is wrapped in one.
+        let holds_boxes = flex || style.display.is_table_structure();
+        let content = if blocks.is_empty() && !holds_boxes {
             BoxContent::Inline(pending.items)
         } else {
             flush(&mut pending, &span.style, &mut blocks);
             BoxContent::Blocks(blocks)
         };
-        LayoutBox {
+        let covers = |attribute: &str, most: u16| {
+            (style.display == Display::TableCell)
+                .then(|| self.doc.element(node)?.attr(attribute)?.trim().parse().ok())
+                .flatten()
+                .unwrap_or(1_u16)
+                .clamp(1, most)
+        };
+        let cell_span = (covers("colspan", 100), covers("rowspan", 1000));
+        let mut built = LayoutBox {
             node: Some(node),
             style,
             marker,
             content,
+            span: cell_span,
+        };
+        if built.style.display.is_table() && built.style.border_collapse {
+            table::collapse_borders(&mut built);
         }
+        built
     }
 
     /// Every child of a flex container is an item: elements as blocks, and
@@ -287,7 +306,7 @@ impl Builder<'_> {
                     && style.float == Float::None
                     && match style.display {
                         Display::Inline => self.contains_block(child),
-                        Display::InlineBlock | Display::InlineFlex => false,
+                        Display::InlineBlock | Display::InlineFlex | Display::InlineTable => false,
                         _ => true,
                     }
             })
@@ -341,6 +360,7 @@ fn flush(pending: &mut Pending, parent: &Arc<ComputedStyle>, blocks: &mut Vec<La
         style: Arc::new(style),
         marker: None,
         content: BoxContent::Inline(std::mem::take(&mut pending.items)),
+        span: (1, 1),
     });
 }
 

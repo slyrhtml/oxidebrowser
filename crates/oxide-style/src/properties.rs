@@ -396,6 +396,9 @@ fn copy(name: &str, from: &ComputedStyle, to: &mut ComputedStyle) {
         "max-height" => to.max_height = from.max_height,
         "position" => to.position = from.position,
         "float" => to.float = from.float,
+        "vertical-align" => to.vertical_align = from.vertical_align,
+        "border-collapse" => to.border_collapse = from.border_collapse,
+        "border-spacing" => to.border_spacing = from.border_spacing,
         "flex-direction" => to.flex.direction = from.flex.direction,
         "flex-wrap" => to.flex.wrap = from.flex.wrap,
         "justify-content" => to.flex.justify_content = from.flex.justify_content,
@@ -441,6 +444,8 @@ fn is_inherited(name: &str) -> bool {
             | "visibility"
             | "list-style-type"
             | "text-transform"
+            | "border-collapse"
+            | "border-spacing"
     )
 }
 
@@ -498,14 +503,22 @@ fn set(style: &mut ComputedStyle, name: &str, value: &[Token], context: Context<
         "display" => {
             style.display = match word? {
                 "none" => Display::None,
-                "inline" | "contents" | "table-cell" => Display::Inline,
-                "inline-block" | "inline-grid" | "inline-table" => Display::InlineBlock,
+                "inline" | "contents" => Display::Inline,
+                "inline-block" | "inline-grid" => Display::InlineBlock,
                 "flex" | "-webkit-flex" => Display::Flex,
                 "inline-flex" => Display::InlineFlex,
                 "list-item" => Display::ListItem,
-                // Grid and tables are laid out as blocks for now.
-                "block" | "grid" | "flow-root" | "table" | "table-row" | "table-row-group"
-                | "table-header-group" | "table-footer-group" | "table-caption" => Display::Block,
+                "table" => Display::Table,
+                "inline-table" => Display::InlineTable,
+                "table-caption" => Display::TableCaption,
+                "table-header-group" => Display::TableHeaderGroup,
+                "table-row-group" => Display::TableRowGroup,
+                "table-footer-group" => Display::TableFooterGroup,
+                "table-row" => Display::TableRow,
+                "table-cell" => Display::TableCell,
+                "table-column" | "table-column-group" => Display::None,
+                // Grid is laid out as blocks for now.
+                "block" | "grid" | "flow-root" => Display::Block,
                 _ => return None,
             }
         }
@@ -698,6 +711,33 @@ fn set(style: &mut ComputedStyle, name: &str, value: &[Token], context: Context<
             } else {
                 style.flex.column_gap = gap;
             }
+        }
+        "vertical-align" => {
+            style.vertical_align = match word {
+                Some("top" | "text-top") => VerticalAlign::Top,
+                Some("middle") => VerticalAlign::Middle,
+                Some("bottom" | "text-bottom") => VerticalAlign::Bottom,
+                _ => VerticalAlign::Baseline,
+            }
+        }
+        "border-collapse" => {
+            style.border_collapse = match word? {
+                "collapse" => true,
+                "separate" => false,
+                _ => return None,
+            }
+        }
+        "border-spacing" => {
+            let pixels = |part: &[Token]| match length(part, units)? {
+                Length::Px(px) if px >= 0.0 => Some(px),
+                _ => None,
+            };
+            let horizontal = pixels(parts.first()?)?;
+            let vertical = match parts.get(1) {
+                Some(part) => pixels(part)?,
+                None => horizontal,
+            };
+            style.border_spacing = (horizontal, vertical);
         }
         "float" => {
             style.float = match word? {

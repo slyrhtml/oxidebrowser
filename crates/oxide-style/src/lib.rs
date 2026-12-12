@@ -12,12 +12,12 @@ use std::{
 };
 
 use oxide_css::{Declaration, MediaContext, Selector, Stylesheet, Token, parse_declarations};
-use oxide_dom::{Document, NodeId};
+use oxide_dom::{Document, NodeData, NodeId};
 
 pub use computed::{
     Align, Border, Clear, ComputedStyle, CustomProperties, Decoration, Display, Distribution,
     Edges, FlexDirection, FlexStyle, FlexWrap, Float, FontFamily, LineHeight, ListStyle, Overflow,
-    Position, TextAlign, TextTransform, WhiteSpace,
+    Position, TextAlign, TextTransform, VerticalAlign, WhiteSpace,
 };
 pub use matching::matches;
 pub use values::{Color, Length};
@@ -26,6 +26,15 @@ use properties::{Context, apply, expand};
 
 static USER_AGENT: LazyLock<Stylesheet> =
     LazyLock::new(|| Stylesheet::parse(include_str!("ua.css")));
+
+/// Added for pages with no doctype, which were written for browsers where a
+/// table did not take these from its surroundings.
+static QUIRKS: LazyLock<Stylesheet> = LazyLock::new(|| {
+    Stylesheet::parse(
+        "table { font-size: medium; font-weight: normal; font-style: normal;
+                 white-space: normal; line-height: normal; text-align: left }",
+    )
+});
 
 /// Longest value, in tokens, that `var()` substitution may produce. Stops
 /// properties that double each other from exhausting memory.
@@ -160,25 +169,49 @@ impl<'a> RuleIndex<'a> {
     }
 }
 
+/// A length from an attribute, where a bare number means pixels.
+fn attribute_length(value: &str) -> String {
+    match value.trim().parse::<f32>() {
+        Ok(pixels) => format!("{pixels}px"),
+        Err(_) => value.trim().to_owned(),
+    }
+}
+
 /// Old presentational attributes, which rank below every author rule.
 fn hints(doc: &Document, node: NodeId) -> Vec<Declaration> {
     let Some(element) = doc.element(node) else {
         return Vec::new();
     };
+    let name = element.name.as_str();
     let mut css = String::new();
     let mut hint = |property: &str, value: Option<&str>| {
         if let Some(value) = value.filter(|v| !v.contains([';', '{', '}'])) {
             css.push_str(&format!("{property}:{value};"));
         }
     };
+    let length = |attribute: &str| element.attr(attribute).map(attribute_length);
     hint("background-color", element.attr("bgcolor"));
-    match element.name.as_str() {
+    if matches!(name, "table" | "td" | "th" | "img" | "iframe" | "hr") {
+        hint("width", length("width").as_deref());
+        hint("height", length("height").as_deref());
+    }
+    if matches!(name, "tr" | "td" | "th" | "thead" | "tbody" | "tfoot") {
+        hint("vertical-align", element.attr("valign"));
+    }
+    match name {
         "font" => hint("color", element.attr("color")),
         "body" => hint("color", element.attr("text")),
         "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "td" | "th" | "tr" => {
             hint("text-align", element.attr("align"));
         }
-        "img" | "table" => hint("float", element.attr("align")),
+        "img" => hint("float", element.attr("align")),
+        "table" => match element.attr("align") {
+            Some("center") => {
+                hint("margin-left", Some("auto"));
+                hint("margin-right", Some("auto"));
+            }
+            align => hint("float", align),
+        },
         "br" => hint(
             "clear",
             element
@@ -186,6 +219,41 @@ fn hints(doc: &Document, node: NodeId) -> Vec<Declaration> {
                 .map(|v| if v == "all" { "both" } else { v }),
         ),
         _ => {}
+    }
+    if name == "table" {
+        hint("border-spacing", length("cellspacing").as_deref());
+        if let Some(width) = element
+            .attr("border")
+            .map(|b| b.trim().parse().unwrap_or(1.0_f32))
+            .filter(|w| *w > 0.0)
+        {
+            hint("border-width", Some(&format!("{width}px")));
+            hint("border-style", Some("solid"));
+            hint("border-color", Some("#808080"));
+        }
+    }
+    if matches!(name, "td" | "th") {
+        if element.attr("nowrap").is_some() {
+            hint("white-space", Some("nowrap"));
+        }
+        // Cell padding and borders are set on the table around them.
+        let mut up = doc.parent(node);
+        while let Some(parent) = up {
+            if let Some(table) = doc.element(parent).filter(|e| e.name == "table") {
+                hint(
+                    "padding",
+                    table.attr("cellpadding").map(attribute_length).as_deref(),
+                );
+                let bordered = table
+                    .attr("border")
+                    .is_some_and(|b| b.trim().parse::<f32>().map_or(true, |w| w > 0.0));
+                if bordered {
+                    hint("border", Some("1px solid #808080"));
+                }
+                break;
+            }
+            up = doc.parent(parent);
+        }
     }
     if css.is_empty() {
         Vec::new()
@@ -308,6 +376,12 @@ fn compute(declarations: &[&Declaration], context: Context<'_>) -> ComputedStyle
 pub fn style_document(doc: &Document, author: &[Stylesheet], media: &MediaContext) -> StyleTree {
     let mut index = RuleIndex::default();
     index.add(&USER_AGENT, true, media);
+    let has_doctype = doc.children(doc.root()).iter().any(
+        |&n| matches!(doc.data(n), NodeData::Doctype { name } if name.eq_ignore_ascii_case("html")),
+    );
+    if !has_doctype {
+        index.add(&QUIRKS, true, media);
+    }
     for sheet in author {
         index.add(sheet, false, media);
     }

@@ -23,6 +23,9 @@ impl<'t> Context<'_, 't> {
         self.floats.push(Floats::default());
         let widths = match &node.content {
             BoxContent::Inline(items) => inline::widths(self, items, &node.style),
+            BoxContent::Blocks(children) if node.style.display.is_table() => {
+                self.table_widths(&node.style, children)
+            }
             BoxContent::Blocks(children) if node.style.display.is_flex() => {
                 self.flex_widths(&node.style, children)
             }

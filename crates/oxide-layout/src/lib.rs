@@ -3,8 +3,8 @@
 //! Coordinates are CSS pixels from the top left of the document. Supported:
 //! block flow with margin collapsing between siblings and with parents, the box
 //! model, auto margins, size limits, line breaking, list markers, floats,
-//! `inline-block`, flexbox, and relative, absolute and fixed positioning. Grid
-//! and tables are not implemented.
+//! `inline-block`, flexbox, tables, and relative, absolute and fixed
+//! positioning. Grid is not implemented.
 
 mod block;
 mod boxes;
@@ -13,6 +13,7 @@ mod floats;
 mod inline;
 mod intrinsic;
 mod positioned;
+mod table;
 
 use std::sync::Arc;
 
@@ -120,6 +121,11 @@ impl BoxFragment {
     fn translate(&mut self, dx: f32, dy: f32) {
         self.rect.x += dx;
         self.rect.y += dy;
+        self.translate_content(dx, dy);
+    }
+
+    /// Moves what is in the box, leaving the box itself.
+    fn translate_content(&mut self, dx: f32, dy: f32) {
         if let Some(marker) = &mut self.marker {
             marker.x += dx;
             marker.baseline += dy;

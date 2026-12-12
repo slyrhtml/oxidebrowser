@@ -36,7 +36,8 @@ invalidation: any viewport change restyles and lays out the whole document.
 - Scroll positions are not part of layout. The display list records clip, scroll
   and fixed regions, and positions are applied when drawing and hit testing.
 - An inline element containing a block is treated as a block.
-- Table rows are blocks with inline cells until table layout exists.
+- Trial layouts, used to find heights in flex containers and tables, leave no
+  trace and are cached.
 
 ## Script
 

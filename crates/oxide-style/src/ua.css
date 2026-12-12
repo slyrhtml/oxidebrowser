@@ -2,10 +2,21 @@
 html, address, article, aside, blockquote, body, center, details, dialog, dir,
 div, dl, dt, dd, fieldset, figcaption, figure, footer, form, h1, h2, h3, h4, h5,
 h6, header, hgroup, hr, legend, main, menu, nav, ol, p, pre, search, section,
-summary, ul, table, caption, thead, tbody, tfoot, tr, listing, plaintext, xmp,
-optgroup, option { display: block }
-/* Table layout is not implemented: rows are blocks and cells sit inline. */
-td, th { display: inline; padding: 1px 4px }
+summary, ul, listing, plaintext, xmp, optgroup, option { display: block }
+
+table {
+  display: table; border-spacing: 2px; border-collapse: separate;
+  box-sizing: border-box
+}
+caption { display: table-caption; text-align: center }
+thead { display: table-header-group }
+tbody { display: table-row-group }
+tfoot { display: table-footer-group }
+tr { display: table-row }
+td, th { display: table-cell; padding: 1px }
+thead, tbody, tfoot { vertical-align: middle }
+tr, td, th { vertical-align: inherit }
+center > table { margin-left: auto; margin-right: auto }
 
 head, meta, title, link, style, script, template, noframes, datalist, base,
 [hidden], input[type=hidden], dialog:not([open]), svg, canvas, video, audio,

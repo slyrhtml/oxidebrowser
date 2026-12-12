@@ -8,7 +8,7 @@ Status words: **implemented**, **partial**, **planned**, **unsupported**.
 | Character encodings | implemented via `encoding_rs`: BOM, HTTP charset, `<meta>` prescan |
 | HTML parsing | partial, see below |
 | CSS parsing and cascade | partial, see below |
-| Layout | partial: block flow, inline text, lists, floats, flexbox, positioning, overflow; see below |
+| Layout | partial: block flow, inline text, lists, floats, flexbox, tables, positioning, overflow; see below |
 | Networking | partial: HTTP/1.1, HTTPS, `file:`, `data:`; no cookies or cache |
 | JavaScript | unsupported |
 | Web APIs | unsupported |
@@ -46,10 +46,10 @@ Computing a property does not mean it is drawn yet; that depends on layout.
   width, height, min/max width and height, box-sizing, `opacity: 0`, position,
   offsets and `inset`, `z-index`, overflow, float, clear and
   `display: inline-block`, and the flexbox properties including `gap` and
-  `order`.
+  `order`, `border-collapse`, `border-spacing` and, on cells, `vertical-align`.
 - **Units:** px, em, rem, ex, ch, %, viewport units, absolute units.
-- **Unsupported:** grid (laid out as blocks), tables,
-  `vertical-align`, transforms, transitions, animations, `calc()`, background
+- **Unsupported:** grid (laid out as blocks), `vertical-align` outside table
+  cells, transforms, transitions, animations, `calc()`, background
   images, `@import`, `@supports`, `@font-face`, `@keyframes`, CSS nesting.
 
 ## Layout and painting
@@ -66,6 +66,12 @@ fit and sit on the text baseline.
 Flexbox: rows and columns, reversing and wrapping, growing and shrinking,
 justification, alignment, auto margins and gaps. Baseline alignment behaves as
 `start`, and the automatic minimum height of an item in a column is approximate.
+
+Tables: automatic column widths, `colspan`, `rowspan`, captions, header and
+footer groups, and the old presentational attributes. Border collapsing is
+approximated by dropping doubled edges. Column elements and fixed table layout
+are ignored. Pages without a doctype get one quirk, that tables reset inherited
+text styles; other quirks mode behavior is not implemented.
 
 Positioning: relative, absolute and fixed boxes, painted in stacking order. A
 sticky box is treated as static. Offsets on inline elements are ignored.

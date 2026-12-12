@@ -15,7 +15,7 @@ impl TextMeasurer for Fixed {
 /// Lays `html` out 400px wide with no body margin and 10px text on 10px lines,
 /// so each character is 5px wide.
 fn run(css: &str, html: &str) -> (Document, Layout) {
-    let doc = oxide_html::parse(html);
+    let doc = oxide_html::parse(&format!("<!DOCTYPE html>{html}"));
     let base = "body { margin: 0; font-size: 10px; line-height: 1 }";
     let sheets = [Stylesheet::parse(base), Stylesheet::parse(css)];
     let styles = style_document(&doc, &sheets, &MediaContext::default());
@@ -352,4 +352,67 @@ fn nested_flex_containers_stay_fast() {
     let result = run("", &html);
     assert_eq!(text(&result), ["text"]);
     assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+}
+
+/// Table cells have 1px of padding and 2px between them by default; this
+/// removes both.
+const BARE: &str = "body { width: 200px } table { border-spacing: 0 } td { padding: 0 } ";
+
+#[test]
+fn table_columns_fit_their_content_and_align_across_rows() {
+    let result = run(
+        BARE,
+        "<table id=t><tr><td id=a>ab</td><td id=b>abcdef</td></tr>\
+         <tr><td id=c>abcd</td><td>x</td></tr></table>",
+    );
+    assert_eq!(
+        across(&result, &["a", "b", "c"]),
+        [(0.0, 20.0), (20.0, 30.0), (0.0, 20.0)]
+    );
+    assert_eq!(rect(&result, "t").width, 50.0);
+    assert_eq!(rect(&result, "c").y, 10.0);
+}
+
+#[test]
+fn table_width_is_shared_and_cells_can_span() {
+    let result = run(
+        &format!("{BARE} table {{ width: 100px }} #fix {{ width: 20px }}"),
+        "<table><tr><td id=fix>a</td><td id=rest>b</td></tr>\
+         <tr><td id=wide colspan=2>c</td></tr>\
+         <tr><td id=tall rowspan=2>d</td><td>e<br>f</td></tr><tr><td id=under>g</td></tr></table>",
+    );
+    assert_eq!(
+        across(&result, &["fix", "rest", "wide"]),
+        [(0.0, 20.0), (20.0, 80.0), (0.0, 100.0)]
+    );
+    assert_eq!(rect(&result, "tall").height, 30.0);
+    assert_eq!(rect(&result, "under").x, 20.0);
+}
+
+#[test]
+fn table_percentages_spacing_and_alignment() {
+    let result = run(
+        "body { width: 110px } table { width: 100%; border-spacing: 2px }
+         td { padding: 0 } #p { width: 50% } #short { vertical-align: bottom }",
+        "<table><tr><td id=p>a</td><td id=short>b</td><td>c<br>d<br>e</td></tr></table>",
+    );
+    // 102px are left for the columns once the four gaps are taken.
+    assert_eq!(rect(&result, "p").width, 51.0);
+    assert_eq!(rect(&result, "p").x, 2.0);
+    assert_eq!(rect(&result, "short").height, 30.0);
+    let mut lines = Vec::new();
+    all_lines_ref(result.1.root.as_ref().unwrap(), &mut lines);
+    let b = lines.iter().find(|l| l.runs[0].text == "b").unwrap();
+    assert_eq!(b.rect.y, 22.0);
+}
+
+#[test]
+fn stray_table_content_gets_rows_and_cells() {
+    let result = run(
+        &format!("{BARE} .t {{ display: table }} .c {{ display: table-cell }}"),
+        "<div class=t><span class=c id=a>ab</span><span class=c id=b>cd</span></div>\
+         <table id=empty></table>",
+    );
+    assert_eq!(across(&result, &["a", "b"]), [(0.0, 10.0), (10.0, 10.0)]);
+    assert_eq!(rect(&result, "empty").height, 0.0);
 }

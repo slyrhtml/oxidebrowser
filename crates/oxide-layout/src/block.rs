@@ -196,6 +196,9 @@ impl<'a, 't> Context<'a, 't> {
         };
         let margin = |l: Option<Length>| l.map(|l| l.resolve(containing.width));
         let (left, right) = (margin(style.margin.left), margin(style.margin.right));
+        // A table is as wide as its columns ask.
+        let columns = (forced.width.is_none() && style.display.is_table())
+            .then(|| self.table_width(node, containing.width));
         let available = containing.width - left.unwrap_or(0.0) - right.unwrap_or(0.0) - sides;
         let mut width = style.width.map_or(available, content_of);
         let mut constrained = style.width.is_some();
@@ -211,7 +214,8 @@ impl<'a, 't> Context<'a, 't> {
             width = min;
             constrained = true;
         }
-        let width = forced.width.unwrap_or(width).max(0.0);
+        constrained |= columns.is_some();
+        let width = forced.width.or(columns).unwrap_or(width).max(0.0);
         // Auto margins share the space a constrained box leaves over.
         let spare = (containing.width - width - sides).max(0.0);
         let left = match (left, right) {
@@ -270,6 +274,16 @@ impl<'a, 't> Context<'a, 't> {
                 };
                 let (lines, height) = inline::layout(self, items, style, area, inner, &mut floated);
                 (Content::Lines(lines), height)
+            }
+            BoxContent::Blocks(children) if style.display.is_table() => {
+                let area = Rect {
+                    x: content_x,
+                    y: content_y,
+                    width,
+                    height: 0.0,
+                };
+                let (fragments, height) = self.table(style, children, area);
+                (Content::Boxes(fragments), height)
             }
             BoxContent::Blocks(children) if style.display.is_flex() => {
                 let area = Rect {

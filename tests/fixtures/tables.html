@@ -1,0 +1,39 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Tables</title>
+<style>
+  body { font-family: sans-serif; margin: 16px 24px; }
+  h2 { font-size: 1.05em; margin: 18px 0 6px; }
+  .data { border-collapse: collapse; width: 100%; }
+  .data th, .data td { border: 1px solid #999; padding: 5px 9px; text-align: left; }
+  .data thead { background: #dde; }
+  .data tfoot { background: #eee; font-weight: bold; }
+  .info { float: right; border: 1px solid #aaa; background: #f8f9fa; margin: 0 0 8px 14px;
+          width: 200px; font-size: 0.9em; }
+  .info th { text-align: left; vertical-align: top; }
+</style>
+<h2>Collapsed borders, header, footer and spans</h2>
+<table class="data">
+  <caption>Phases of this project</caption>
+  <tfoot><tr><td colspan="3">The footer is written first and drawn last.</td></tr></tfoot>
+  <thead><tr><th>Phase</th><th>Scope</th><th>State</th></tr></thead>
+  <tbody>
+    <tr><td>0</td><td>Workspace, policy and a document tree</td><td rowspan="3">done</td></tr>
+    <tr><td>1</td><td>Native application shell</td></tr>
+    <tr><td>2</td><td>First renderer</td></tr>
+    <tr><td>3</td><td>Wider HTML and CSS, which is a much longer description than the others so that this column takes the space</td><td>in progress</td></tr>
+  </tbody>
+</table>
+<h2>A floated table of facts, as encyclopedias use</h2>
+<table class="info">
+  <caption><b>Oxide</b></caption>
+  <tr><th>Language</th><td>Rust</td></tr>
+  <tr><th>Engine</th><td>Its own, written for this browser</td></tr>
+  <tr><th>Scripts</th><td>None yet</td></tr>
+</table>
+<p>Text flows beside the floated table. A table is only as wide as its content needs unless it is told otherwise, and its columns share the width by what each one holds. This paragraph is here to show that the float leaves room for it.</p>
+<h2 style="clear: both">Old presentational attributes</h2>
+<table border="1" cellpadding="6" cellspacing="0" width="70%" align="center" bgcolor="#fdf2e9">
+  <tr><td width="30" align="right" valign="top">1.</td><td>Borders, padding and width from attributes.<br>A second line.</td></tr>
+  <tr><td align="right">2.</td><td>Centered with align.</td></tr>
+</table>

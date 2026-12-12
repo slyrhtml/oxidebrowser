@@ -15,12 +15,40 @@ pub enum Display {
     /// A flex container placed in a line.
     InlineFlex,
     ListItem,
+    Table,
+    InlineTable,
+    TableCaption,
+    TableHeaderGroup,
+    TableRowGroup,
+    TableFooterGroup,
+    TableRow,
+    TableCell,
 }
 
 impl Display {
     /// Whether the box is placed in a line but laid out inside as a unit.
     pub fn is_atomic(self) -> bool {
-        matches!(self, Self::InlineBlock | Self::InlineFlex)
+        matches!(
+            self,
+            Self::InlineBlock | Self::InlineFlex | Self::InlineTable
+        )
+    }
+
+    pub fn is_table(self) -> bool {
+        matches!(self, Self::Table | Self::InlineTable)
+    }
+
+    /// Whether the box only holds rows or cells.
+    pub fn is_table_structure(self) -> bool {
+        matches!(
+            self,
+            Self::Table
+                | Self::InlineTable
+                | Self::TableHeaderGroup
+                | Self::TableRowGroup
+                | Self::TableFooterGroup
+                | Self::TableRow
+        )
     }
 
     pub fn is_flex(self) -> bool {
@@ -136,6 +164,16 @@ pub enum Overflow {
     Hidden,
     /// `scroll` and `auto`.
     Scroll,
+}
+
+/// `vertical-align`, which only table cells use so far.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerticalAlign {
+    /// Also every value not listed here.
+    Baseline,
+    Top,
+    Middle,
+    Bottom,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -266,6 +304,9 @@ pub struct ComputedStyle {
     pub list_style: ListStyle,
     pub text_transform: TextTransform,
     pub custom: CustomProperties,
+    pub border_collapse: bool,
+    /// Horizontal and vertical space between table cells.
+    pub border_spacing: (f32, f32),
     /// This element's decoration together with its ancestors'.
     pub decoration: Decoration,
 
@@ -294,6 +335,7 @@ pub struct ComputedStyle {
     pub float: Float,
     pub clear: Clear,
     pub flex: FlexStyle,
+    pub vertical_align: VerticalAlign,
     /// True when `opacity` is zero. Partial opacity is not supported.
     pub transparent: bool,
 }
@@ -335,6 +377,9 @@ impl ComputedStyle {
             float: Float::None,
             clear: Clear::None,
             flex: FlexStyle::default(),
+            vertical_align: VerticalAlign::Baseline,
+            border_collapse: false,
+            border_spacing: (0.0, 0.0),
             transparent: false,
         }
     }
@@ -354,6 +399,8 @@ impl ComputedStyle {
             list_style: parent.list_style,
             text_transform: parent.text_transform,
             custom: parent.custom.clone(),
+            border_collapse: parent.border_collapse,
+            border_spacing: parent.border_spacing,
             decoration: parent.decoration,
             ..Self::initial()
         }
@@ -364,6 +411,13 @@ impl ComputedStyle {
         self.display = match self.display {
             Display::Inline | Display::InlineBlock => Display::Block,
             Display::InlineFlex => Display::Flex,
+            Display::InlineTable => Display::Table,
+            Display::TableCaption
+            | Display::TableHeaderGroup
+            | Display::TableRowGroup
+            | Display::TableFooterGroup
+            | Display::TableRow
+            | Display::TableCell => Display::Block,
             other => other,
         };
     }
@@ -389,6 +443,10 @@ impl ComputedStyle {
             || self.float != Float::None
             || self.display.is_atomic()
             || self.display.is_flex()
+            || matches!(
+                self.display,
+                Display::Table | Display::TableCell | Display::TableCaption
+            )
     }
 
     /// Whether content outside the box is cut off.
