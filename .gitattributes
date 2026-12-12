@@ -1,0 +1,2 @@
+# Keep line endings the same everywhere; the git hook is a shell script.
+* text=auto eol=lf

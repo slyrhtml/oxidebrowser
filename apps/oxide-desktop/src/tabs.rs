@@ -183,6 +183,17 @@ pub fn resolve_input(input: &str) -> Result<String, String> {
     if input.starts_with("about:") || input.starts_with("data:") || input.contains("://") {
         return Ok(input.to_owned());
     }
+    // A Windows drive path such as `C:\pages\a.html`.
+    if let [drive, b':', b'\\' | b'/', ..] = input.as_bytes()
+        && drive.is_ascii_alphabetic()
+    {
+        let path = input[2..].replace('\\', "/");
+        return Ok(format!(
+            "file:///{}:{}",
+            char::from(*drive),
+            encode_path(&path)
+        ));
+    }
     if input.starts_with('/') {
         return Ok(format!("file://{}", encode_path(input)));
     }
@@ -259,6 +270,7 @@ mod tests {
         assert_eq!(ok("localhost:8000/x"), "http://localhost:8000/x");
         assert_eq!(ok("127.0.0.1"), "http://127.0.0.1");
         assert_eq!(ok("/tmp/my page#1.html"), "file:///tmp/my%20page%231.html");
+        assert_eq!(ok(r"C:\my pages\a.html"), "file:///C:/my%20pages/a.html");
         assert_eq!(ok("about:newtab"), "about:newtab");
         assert!(resolve_input("rust browsers").is_err());
         assert!(resolve_input("what is 2.5 plus 1").is_err());
