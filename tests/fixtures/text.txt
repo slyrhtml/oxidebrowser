@@ -1,0 +1,3 @@
+Plain text is shown as written.
+
+<b>This is not markup.</b> &amp; stays as typed.

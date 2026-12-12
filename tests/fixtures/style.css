@@ -1,0 +1,12 @@
+:root { --accent: #b3521f; }
+body { font-family: sans-serif; max-width: 640px; margin: 24px auto; padding: 0 16px; color: #241f1c; background: #fbf9f7; line-height: 1.45; }
+h1 { color: var(--accent); margin-bottom: 4px; }
+header p { color: #6f6660; margin-top: 0; }
+nav { padding: 8px 12px; background: #f0ebe7; border-radius: 8px; }
+code { background: #eee8e3; }
+.centered { text-align: center; }
+.card { border: 1px solid #d6cec8; border-radius: 10px; background: white; padding: 12px 16px; }
+.card p { margin-bottom: 0; }
+.quote { border-left: 4px solid var(--accent); padding-left: 12px; margin: 16px 0; font-style: italic; }
+pre { background: #241f1c; color: #ece7e3; padding: 12px; border-radius: 8px; }
+.spacer { height: 600px; }

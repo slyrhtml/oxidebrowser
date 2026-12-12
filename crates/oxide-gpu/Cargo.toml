@@ -1,0 +1,22 @@
+[package]
+name = "oxide-gpu"
+description = "Draws Oxide display lists with wgpu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+glyphon.workspace = true
+oxide-layout.workspace = true
+oxide-paint.workspace = true
+oxide-style.workspace = true
+wgpu.workspace = true
+bytemuck.workspace = true
+
+[dev-dependencies]
+pollster.workspace = true
+
+[lints]
+workspace = true

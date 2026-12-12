@@ -1,0 +1,279 @@
+//! Builds the box tree: what generates a block, and what flows as inline
+//! content.
+
+use std::sync::Arc;
+
+use oxide_dom::{Document, NodeData, NodeId};
+use oxide_style::{Color, ComputedStyle, Display, Length, ListStyle, StyleTree};
+
+#[derive(Debug)]
+pub(crate) struct LayoutBox {
+    pub node: Option<NodeId>,
+    pub style: Arc<ComputedStyle>,
+    pub marker: Option<String>,
+    pub content: BoxContent,
+}
+
+#[derive(Debug)]
+pub(crate) enum BoxContent {
+    Blocks(Vec<LayoutBox>),
+    Inline(Vec<InlineItem>),
+}
+
+/// What inline content carries down from its ancestors.
+#[derive(Debug, Clone)]
+pub(crate) struct Span {
+    pub style: Arc<ComputedStyle>,
+    pub background: Color,
+    pub link: Option<NodeId>,
+}
+
+#[derive(Debug)]
+pub(crate) enum InlineItem {
+    Text(String, Span),
+    Break,
+    /// Horizontal margin and padding of an inline element.
+    Gap(f32, Span),
+    Anchor(NodeId),
+}
+
+struct Builder<'a> {
+    doc: &'a Document,
+    styles: &'a StyleTree,
+}
+
+pub(crate) fn build(doc: &Document, styles: &StyleTree) -> Option<LayoutBox> {
+    let builder = Builder { doc, styles };
+    let root = doc
+        .children(doc.root())
+        .iter()
+        .copied()
+        .find(|&n| doc.element(n).is_some())?;
+    let style = styles.get(root)?.clone();
+    Some(builder.block(root, style, None, None))
+}
+
+/// Inline content waiting to be wrapped in a box.
+#[derive(Default)]
+struct Pending {
+    items: Vec<InlineItem>,
+}
+
+impl Pending {
+    /// Whether flushing would produce anything visible.
+    fn has_content(&self) -> bool {
+        self.items.iter().any(|item| match item {
+            InlineItem::Text(text, span) => {
+                !span.style.white_space.collapses_spaces()
+                    || !text.chars().all(|c| c.is_ascii_whitespace())
+            }
+            InlineItem::Break => true,
+            InlineItem::Gap(width, _) => *width != 0.0,
+            InlineItem::Anchor(_) => false,
+        })
+    }
+}
+
+impl Builder<'_> {
+    fn link_of(&self, node: NodeId) -> Option<NodeId> {
+        let element = self.doc.element(node)?;
+        (element.name == "a" && element.attr("href").is_some()).then_some(node)
+    }
+
+    fn anchor_of(&self, node: NodeId) -> Option<NodeId> {
+        let element = self.doc.element(node)?;
+        let named = element.name == "a" && element.attr("name").is_some();
+        (element.id().is_some() || named).then_some(node)
+    }
+
+    fn block(
+        &self,
+        node: NodeId,
+        style: Arc<ComputedStyle>,
+        link: Option<NodeId>,
+        marker: Option<String>,
+    ) -> LayoutBox {
+        let link = self.link_of(node).or(link);
+        // Text directly in a block has no inline background of its own.
+        let span = Span {
+            style: style.clone(),
+            background: Color::TRANSPARENT,
+            link,
+        };
+        let mut blocks = Vec::new();
+        let mut pending = Pending::default();
+        self.children(node, &span, &mut pending, &mut blocks);
+        let content = if blocks.is_empty() {
+            BoxContent::Inline(pending.items)
+        } else {
+            flush(&mut pending, &span.style, &mut blocks);
+            BoxContent::Blocks(blocks)
+        };
+        LayoutBox {
+            node: Some(node),
+            style,
+            marker,
+            content,
+        }
+    }
+
+    fn children(
+        &self,
+        node: NodeId,
+        span: &Span,
+        pending: &mut Pending,
+        blocks: &mut Vec<LayoutBox>,
+    ) {
+        let mut ordinal = self
+            .doc
+            .element(node)
+            .and_then(|e| e.attr("start"))
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(1);
+        for &child in self.doc.children(node) {
+            match self.doc.data(child) {
+                NodeData::Text(text) => pending
+                    .items
+                    .push(InlineItem::Text(text.clone(), span.clone())),
+                NodeData::Element(_) => {
+                    // No style means `display: none`.
+                    let Some(style) = self.styles.get(child).cloned() else {
+                        continue;
+                    };
+                    let marker = (style.display == Display::ListItem)
+                        .then(|| {
+                            if let Some(value) = self
+                                .doc
+                                .element(child)
+                                .and_then(|e| e.attr("value"))
+                                .and_then(|v| v.parse().ok())
+                            {
+                                ordinal = value;
+                            }
+                            let marker = marker_text(style.list_style, ordinal);
+                            ordinal = ordinal.saturating_add(1);
+                            marker
+                        })
+                        .flatten();
+                    self.element(child, style, marker, span, pending, blocks);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn element(
+        &self,
+        node: NodeId,
+        style: Arc<ComputedStyle>,
+        marker: Option<String>,
+        parent: &Span,
+        pending: &mut Pending,
+        blocks: &mut Vec<LayoutBox>,
+    ) {
+        let Some(element) = self.doc.element(node) else {
+            return;
+        };
+        let inline = style.display == Display::Inline;
+        if !inline || self.contains_block(node) {
+            flush(pending, &parent.style, blocks);
+            blocks.push(self.block(node, style, parent.link, marker));
+            return;
+        }
+
+        let span = Span {
+            background: if style.background.a > 0 {
+                style.background
+            } else {
+                parent.background
+            },
+            link: self.link_of(node).or(parent.link),
+            style,
+        };
+        if let Some(anchor) = self.anchor_of(node) {
+            pending.items.push(InlineItem::Anchor(anchor));
+        }
+        // Percentages on inline margins and padding are ignored.
+        let px = |length: Option<Length>| match length {
+            Some(Length::Px(px)) => px,
+            _ => 0.0,
+        };
+        let border = span.style.border_width();
+        let before = px(span.style.margin.left) + px(Some(span.style.padding.left)) + border.left;
+        let after = px(span.style.margin.right) + px(Some(span.style.padding.right)) + border.right;
+        if before != 0.0 {
+            pending.items.push(InlineItem::Gap(before, span.clone()));
+        }
+        match element.name.as_str() {
+            "br" => pending.items.push(InlineItem::Break),
+            // Images and form controls are not drawn yet; show their text.
+            "img" => {
+                if let Some(alt) = element.attr("alt").filter(|a| !a.is_empty()) {
+                    pending
+                        .items
+                        .push(InlineItem::Text(format!("[{alt}]"), span.clone()));
+                }
+            }
+            "input" => {
+                let label = element
+                    .attr("value")
+                    .or_else(|| element.attr("placeholder"))
+                    .unwrap_or("");
+                pending
+                    .items
+                    .push(InlineItem::Text(format!("[{label}]"), span.clone()));
+            }
+            _ => self.children(node, &span, pending, blocks),
+        }
+        if after != 0.0 {
+            pending.items.push(InlineItem::Gap(after, span));
+        }
+    }
+
+    /// Whether an inline element has block-level content, which makes it behave
+    /// as a block here.
+    fn contains_block(&self, node: NodeId) -> bool {
+        self.doc.children(node).iter().any(|&child| {
+            self.styles
+                .get(child)
+                .is_some_and(|style| style.display != Display::Inline || self.contains_block(child))
+        })
+    }
+}
+
+/// Wraps pending inline content in an anonymous block.
+fn flush(pending: &mut Pending, parent: &Arc<ComputedStyle>, blocks: &mut Vec<LayoutBox>) {
+    if !pending.has_content() {
+        // Anchors must survive for fragment navigation.
+        pending
+            .items
+            .retain(|item| matches!(item, InlineItem::Anchor(_)));
+        return;
+    }
+    let mut style = ComputedStyle::inherited(parent);
+    style.display = Display::Block;
+    blocks.push(LayoutBox {
+        node: None,
+        style: Arc::new(style),
+        marker: None,
+        content: BoxContent::Inline(std::mem::take(&mut pending.items)),
+    });
+}
+
+fn marker_text(style: ListStyle, ordinal: i64) -> Option<String> {
+    let letter = |base: u8| {
+        u8::try_from(ordinal)
+            .ok()
+            .filter(|n| (1..=26).contains(n))
+            .map_or_else(|| ordinal.to_string(), |n| char::from(base + n - 1).into())
+    };
+    Some(match style {
+        ListStyle::None => return None,
+        ListStyle::Disc => "•".to_owned(),
+        ListStyle::Circle => "◦".to_owned(),
+        ListStyle::Square => "▪".to_owned(),
+        ListStyle::Decimal => format!("{ordinal}."),
+        ListStyle::LowerAlpha => format!("{}.", letter(b'a')),
+        ListStyle::UpperAlpha => format!("{}.", letter(b'A')),
+    })
+}

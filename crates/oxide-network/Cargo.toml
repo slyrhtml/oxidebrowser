@@ -1,0 +1,16 @@
+[package]
+name = "oxide-network"
+description = "Oxide's resource loading and access policy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+ureq.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true

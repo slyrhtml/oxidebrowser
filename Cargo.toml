@@ -1,6 +1,18 @@
 [workspace]
 resolver = "3"
-members = ["apps/oxide-desktop", "crates/oxide-dom", "crates/oxide-css", "crates/oxide-html", "crates/oxide-style", "tests/policy"]
+members = [
+    "apps/oxide-desktop",
+    "crates/oxide-dom",
+    "crates/oxide-css",
+    "crates/oxide-engine",
+    "crates/oxide-gpu",
+    "crates/oxide-html",
+    "crates/oxide-layout",
+    "crates/oxide-network",
+    "crates/oxide-paint",
+    "crates/oxide-style",
+    "tests/policy",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,11 +24,21 @@ publish = false
 [workspace.dependencies]
 oxide-css = { path = "crates/oxide-css" }
 oxide-dom = { path = "crates/oxide-dom" }
+oxide-paint = { path = "crates/oxide-paint" }
+oxide-network = { path = "crates/oxide-network" }
+oxide-layout = { path = "crates/oxide-layout" }
+oxide-gpu = { path = "crates/oxide-gpu" }
+oxide-engine = { path = "crates/oxide-engine" }
 oxide-html = { path = "crates/oxide-html" }
 oxide-style = { path = "crates/oxide-style" }
 encoding_rs = "0.8"
 
+bytemuck = { version = "1", features = ["derive"] }
 egui = "0.35"
+glyphon = "0.11"
+thiserror = "2"
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "gzip"] }
+url = "2"
 egui-wgpu = "0.35"
 egui-winit = { version = "0.35", default-features = false, features = ["clipboard", "wayland", "x11", "accesskit"] }
 pollster = "1"

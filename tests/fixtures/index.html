@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Oxide test page</title>
+  <link rel="stylesheet" href="style.css">
+  <style>
+    #inline-sheet { color: var(--accent) }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Oxide renders this page</h1>
+    <p>Parsed, styled, laid out and painted by Oxide's own engine.</p>
+  </header>
+
+  <nav>
+    <a href="second.html">Second page</a> ·
+    <a href="#details">Jump to details</a> ·
+    <a href="text.txt">A plain text file</a>
+  </nav>
+
+  <main>
+    <h2>Text</h2>
+    <p>This paragraph is long enough to wrap onto several lines, mixing
+       <strong>bold</strong>, <em>italic</em>, <code>monospace</code>,
+       <u>underlined</u>, <s>struck through</s> and <mark>marked</mark> text.
+       Character references work too: &lt;tag&gt; &amp; &eacute; &euro; &rarr;</p>
+    <p class="centered">Centered: áccents, Ελληνικά, Кириллица, 日本語の文章。</p>
+
+    <h2>Lists</h2>
+    <ul>
+      <li>First item
+      <li>Second item with a nested list
+        <ol><li>one<li>two</ol>
+    </ul>
+
+    <h2>Boxes</h2>
+    <div class="card">
+      <strong>A card</strong>
+      <p>Padding, a rounded border and a background color.</p>
+    </div>
+    <div class="quote">A thick left border.</div>
+    <pre>fn main() {
+    println!("white space is preserved");
+}</pre>
+    <hr>
+    <p id="inline-sheet">This line is colored through a custom property.</p>
+    <p hidden>This must never appear.</p>
+
+    <div class="spacer"></div>
+    <h2 id="details">Details</h2>
+    <p>You arrived through a fragment link. <a href="#top">Back to the top</a>.</p>
+    <div class="spacer"></div>
+  </main>
+</body>
+</html>

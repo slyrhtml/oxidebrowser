@@ -1,0 +1,23 @@
+[package]
+name = "oxide-engine"
+description = "Loads a page and produces its display list"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+oxide-css.workspace = true
+oxide-dom.workspace = true
+oxide-html.workspace = true
+oxide-layout.workspace = true
+oxide-network.workspace = true
+oxide-paint.workspace = true
+oxide-style.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true

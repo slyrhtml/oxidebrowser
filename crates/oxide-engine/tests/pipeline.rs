@@ -1,0 +1,83 @@
+//! Fixture files through the engine: load, style, lay out and paint.
+
+use std::path::Path;
+
+use oxide_engine::{DisplayItem, Engine, Font, MediaContext, Request, TextMeasurer, Url};
+
+struct Fixed;
+
+impl TextMeasurer for Fixed {
+    fn width(&mut self, text: &str, font: Font) -> f32 {
+        text.chars().count() as f32 * font.size / 2.0
+    }
+}
+
+fn fixture(name: &str) -> Url {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures")
+        .join(name)
+        .canonicalize()
+        .unwrap();
+    Url::from_file_path(path).unwrap()
+}
+
+fn load(name: &str) -> oxide_engine::Page {
+    Engine::new()
+        .load(&Request {
+            url: fixture(name).into(),
+            from: None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn the_index_fixture_renders() {
+    let page = load("index.html");
+    assert_eq!(page.title.as_deref(), Some("Oxide test page"));
+    assert_eq!(page.notes, Vec::<String>::new());
+    let rendered = page.render(&MediaContext::default(), &mut Fixed);
+
+    let text: String = rendered
+        .display
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            DisplayItem::Text { text, .. } => Some(format!("{text} ")),
+            _ => None,
+        })
+        .collect();
+    assert!(text.contains("Oxide renders this page"));
+    assert!(text.contains("<tag> & é € →"));
+    assert!(!text.contains("must never appear"));
+    assert!(!text.contains("--accent"), "stylesheets are not shown");
+
+    let targets: Vec<&str> = rendered.links.iter().map(|(_, u)| u.as_str()).collect();
+    assert!(targets.contains(&fixture("second.html").as_str()));
+    assert!(rendered.anchor("details").unwrap() > 500.0);
+    assert_eq!(rendered.anchor("top"), Some(0.0));
+    assert_eq!(rendered.anchor("nowhere"), None);
+    // The external stylesheet set the canvas color.
+    assert_eq!(rendered.display.canvas.r, 0xfb);
+}
+
+#[test]
+fn plain_text_is_not_parsed_as_markup() {
+    let rendered = load("text.txt").render(&MediaContext::default(), &mut Fixed);
+    assert!(
+        rendered
+            .display
+            .items
+            .iter()
+            .any(|item| matches!(item, DisplayItem::Text { text, .. } if text.contains("<b>This")))
+    );
+}
+
+#[test]
+fn web_links_to_local_files_are_blocked() {
+    let request = Request {
+        url: fixture("index.html").into(),
+        from: Some(Url::parse("https://example.com/").unwrap()),
+    };
+    let error = Engine::new().load(&request).map(|p| p.title).unwrap_err();
+    assert!(error.to_string().contains("local files"), "{error}");
+}
