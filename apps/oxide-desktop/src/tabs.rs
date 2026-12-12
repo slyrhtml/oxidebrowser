@@ -1,0 +1,231 @@
+//! Tabs, per-tab history and address-bar input handling. No UI types here.
+
+pub const NEW_TAB_URL: &str = "about:newtab";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TabId(u64);
+
+/// A tab's session history.
+#[derive(Debug)]
+pub struct Tab {
+    pub id: TabId,
+    entries: Vec<String>,
+    current: usize,
+}
+
+impl Tab {
+    fn new(id: TabId) -> Self {
+        Self {
+            id,
+            entries: vec![NEW_TAB_URL.to_owned()],
+            current: 0,
+        }
+    }
+
+    pub fn url(&self) -> &str {
+        &self.entries[self.current]
+    }
+
+    /// Goes to a new address, discarding any forward history.
+    pub fn navigate(&mut self, url: String) {
+        if url == self.url() {
+            return;
+        }
+        self.entries.truncate(self.current + 1);
+        self.entries.push(url);
+        self.current += 1;
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        self.current > 0
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        self.current + 1 < self.entries.len()
+    }
+
+    pub fn back(&mut self) -> bool {
+        let can = self.can_go_back();
+        self.current -= usize::from(can);
+        can
+    }
+
+    pub fn forward(&mut self) -> bool {
+        let can = self.can_go_forward();
+        self.current += usize::from(can);
+        can
+    }
+}
+
+/// The open tabs of a window. There is always at least one.
+#[derive(Debug)]
+pub struct Tabs {
+    tabs: Vec<Tab>,
+    active: usize,
+    next_id: u64,
+}
+
+impl Default for Tabs {
+    fn default() -> Self {
+        Self {
+            tabs: vec![Tab::new(TabId(0))],
+            active: 0,
+            next_id: 1,
+        }
+    }
+}
+
+impl Tabs {
+    pub fn iter(&self) -> impl Iterator<Item = &Tab> {
+        self.tabs.iter()
+    }
+
+    pub fn len(&self) -> usize {
+        self.tabs.len()
+    }
+
+    pub fn active(&self) -> &Tab {
+        &self.tabs[self.active]
+    }
+
+    pub fn active_mut(&mut self) -> &mut Tab {
+        &mut self.tabs[self.active]
+    }
+
+    #[cfg(test)]
+    pub fn active_index(&self) -> usize {
+        self.active
+    }
+
+    /// Opens a new tab at the end and focuses it.
+    pub fn open(&mut self) -> TabId {
+        let id = TabId(self.next_id);
+        self.next_id += 1;
+        self.tabs.push(Tab::new(id));
+        self.active = self.tabs.len() - 1;
+        id
+    }
+
+    pub fn select(&mut self, id: TabId) {
+        if let Some(index) = self.tabs.iter().position(|t| t.id == id) {
+            self.active = index;
+        }
+    }
+
+    pub fn select_index(&mut self, index: usize) {
+        if index < self.tabs.len() {
+            self.active = index;
+        }
+    }
+
+    /// Moves focus by `step` tabs, wrapping around.
+    pub fn cycle(&mut self, step: isize) {
+        let len = self.tabs.len() as isize;
+        self.active = (self.active as isize + step).rem_euclid(len) as usize;
+    }
+
+    /// Closes a tab. Closing the only tab leaves a fresh one behind.
+    pub fn close(&mut self, id: TabId) {
+        let Some(index) = self.tabs.iter().position(|t| t.id == id) else {
+            return;
+        };
+        self.tabs.remove(index);
+        if self.tabs.is_empty() {
+            self.open();
+        } else if index < self.active || self.active == self.tabs.len() {
+            self.active -= 1;
+        }
+    }
+}
+
+/// Turns what was typed into the address bar into a URL.
+pub fn resolve_input(input: &str) -> Result<String, String> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Err("Enter an address".to_owned());
+    }
+    if input.starts_with("about:") || input.starts_with("data:") || input.contains("://") {
+        return Ok(input.to_owned());
+    }
+    if input.starts_with('/') {
+        return Ok(format!("file://{}", encode_path(input)));
+    }
+    let host = input.split(['/', '?', '#']).next().unwrap_or_default();
+    let name = host.split(':').next().unwrap_or_default();
+    if !host.contains(char::is_whitespace) && (name == "localhost" || name.contains('.')) {
+        let local = name == "localhost" || name == "127.0.0.1";
+        let scheme = if local { "http" } else { "https" };
+        return Ok(format!("{scheme}://{input}"));
+    }
+    Err("Search is not set up yet. Enter a web address or a file path.".to_owned())
+}
+
+/// Escapes the characters that would otherwise end or corrupt a URL path.
+fn encode_path(path: &str) -> String {
+    path.replace('%', "%25")
+        .replace(' ', "%20")
+        .replace('#', "%23")
+        .replace('?', "%3F")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn navigating_after_back_drops_forward_history() {
+        let mut tabs = Tabs::default();
+        let tab = tabs.active_mut();
+        tab.navigate("a:".into());
+        tab.navigate("b:".into());
+        assert!(tab.back());
+        assert_eq!(tab.url(), "a:");
+        assert!(tab.can_go_forward());
+        tab.navigate("c:".into());
+        assert!(!tab.can_go_forward());
+        assert!(tab.back());
+        assert!(tab.back());
+        assert_eq!(tab.url(), NEW_TAB_URL);
+        assert!(!tab.back());
+    }
+
+    #[test]
+    fn closing_keeps_a_sensible_tab_focused() {
+        let mut tabs = Tabs::default();
+        let first = tabs.active().id;
+        let second = tabs.open();
+        let third = tabs.open();
+        tabs.select(second);
+        tabs.close(first);
+        assert_eq!(tabs.active().id, second);
+        tabs.close(second);
+        assert_eq!(tabs.active().id, third);
+        tabs.close(third);
+        assert_eq!(tabs.len(), 1);
+        assert_ne!(tabs.active().id, third);
+    }
+
+    #[test]
+    fn cycling_wraps() {
+        let mut tabs = Tabs::default();
+        tabs.open();
+        tabs.cycle(1);
+        assert_eq!(tabs.active_index(), 0);
+        tabs.cycle(-1);
+        assert_eq!(tabs.active_index(), 1);
+    }
+
+    #[test]
+    fn address_bar_input() {
+        let ok = |s| resolve_input(s).unwrap();
+        assert_eq!(ok(" example.com/a b "), "https://example.com/a b");
+        assert_eq!(ok("http://example.com"), "http://example.com");
+        assert_eq!(ok("localhost:8000/x"), "http://localhost:8000/x");
+        assert_eq!(ok("127.0.0.1"), "http://127.0.0.1");
+        assert_eq!(ok("/tmp/my page#1.html"), "file:///tmp/my%20page%231.html");
+        assert_eq!(ok("about:newtab"), "about:newtab");
+        assert!(resolve_input("rust browsers").is_err());
+        assert!(resolve_input("what is 2.5 plus 1").is_err());
+        assert!(resolve_input("  ").is_err());
+    }
+}

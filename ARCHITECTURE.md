@@ -12,6 +12,7 @@ URL -> fetch -> decode -> HTML tokenizer -> tree builder -> Document
 | Crate | Responsibility | State |
 |---|---|---|
 | `oxide-dom` | Arena-backed document tree | implemented |
+| `apps/oxide-desktop` | Window, event loop, GPU surface, browser interface | implemented (shell only) |
 
 Further crates are added only when there is working code for them.
 

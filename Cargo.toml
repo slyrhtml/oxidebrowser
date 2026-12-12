@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/oxide-dom", "tests/policy"]
+members = ["apps/oxide-desktop", "crates/oxide-dom", "tests/policy"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,16 @@ publish = false
 
 [workspace.dependencies]
 oxide-dom = { path = "crates/oxide-dom" }
+
+egui = "0.35"
+egui-wgpu = "0.35"
+egui-winit = { version = "0.35", default-features = false, features = ["clipboard", "wayland", "x11", "accesskit"] }
+pollster = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+wgpu = "29"
+winit = "0.30"
+png = "0.18"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
