@@ -2,6 +2,7 @@ mod app;
 mod browser;
 mod chrome;
 mod gpu;
+mod layouter;
 mod loader;
 mod pages;
 mod screenshot;

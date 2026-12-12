@@ -1,0 +1,182 @@
+//! Turning a loaded page into a layout and a display list.
+
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex, PoisonError},
+};
+
+use oxide_css::{MediaContext, Stylesheet};
+use oxide_dom::{Document, NodeId, forms::FormState};
+use oxide_layout::{Rect, TextMeasurer};
+use oxide_network::Url;
+use oxide_paint::{DisplayList, Images, ScrollOffsets};
+use oxide_style::StyleTree;
+
+/// The styles last computed for a page, and what they were computed for.
+pub(crate) type StyleCache = Arc<Mutex<Option<(MediaContext, Arc<StyleTree>)>>>;
+
+/// What a page is made of at one moment, ready to be laid out.
+pub struct Snapshot {
+    pub(crate) document: Arc<Document>,
+    pub(crate) sheets: Arc<Vec<Stylesheet>>,
+    pub(crate) base: Url,
+    pub(crate) images: Images,
+    pub(crate) forms: FormState,
+    pub(crate) styles: StyleCache,
+}
+
+/// Something on a page that a click acts on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target<'a> {
+    Link(&'a Url),
+    /// A form control or its label, for [`Page::click`].
+    Control(NodeId),
+}
+
+/// A page laid out for one viewport.
+pub struct Rendered {
+    pub display: DisplayList,
+    /// Where each `<a>` element in the display list leads.
+    urls: HashMap<NodeId, Url>,
+    /// The controls and labels in the display list.
+    controls: HashSet<NodeId>,
+    /// Vertical positions that URL fragments can scroll to.
+    pub anchors: HashMap<String, f32>,
+}
+
+impl Rendered {
+    /// Each link's area, before any scrolling or clipping, and where it leads.
+    pub fn links(&self) -> impl Iterator<Item = (Rect, &Url)> {
+        self.display
+            .hits
+            .iter()
+            .filter_map(|hit| Some((hit.rect, self.urls.get(&hit.target?)?)))
+    }
+
+    /// What would be clicked at `point`, which is relative to the top left of
+    /// a viewport of size `viewport` scrolled to `scroll`.
+    pub fn target_at(
+        &self,
+        point: [f32; 2],
+        scroll: [f32; 2],
+        viewport: [f32; 2],
+        offsets: &ScrollOffsets,
+    ) -> Option<Target<'_>> {
+        let placements = self.display.placements(scroll, viewport, offsets);
+        let at = [point[0] + scroll[0], point[1] + scroll[1]];
+        let node = self.display.target_at(at, &placements)?;
+        if let Some(url) = self.urls.get(&node) {
+            return Some(Target::Link(url));
+        }
+        self.controls
+            .contains(&node)
+            .then_some(Target::Control(node))
+    }
+
+    /// The link under `point`, as [`target_at`](Self::target_at) finds it.
+    pub fn link_at(
+        &self,
+        point: [f32; 2],
+        scroll: [f32; 2],
+        viewport: [f32; 2],
+        offsets: &ScrollOffsets,
+    ) -> Option<&Url> {
+        match self.target_at(point, scroll, viewport, offsets)? {
+            Target::Link(url) => Some(url),
+            Target::Control(_) => None,
+        }
+    }
+
+    /// A control's area, before any scrolling or clipping.
+    pub fn control_rect(&self, control: NodeId) -> Option<Rect> {
+        self.display
+            .hits
+            .iter()
+            .find(|hit| hit.target == Some(control))
+            .map(|hit| hit.rect)
+    }
+
+    /// Where a URL fragment points, if anywhere.
+    pub fn anchor(&self, fragment: &str) -> Option<f32> {
+        self.anchors
+            .get(fragment)
+            .or_else(|| {
+                let decoded = oxide_network::percent_decode(fragment);
+                self.anchors.get(String::from_utf8_lossy(&decoded).as_ref())
+            })
+            .copied()
+            .or_else(|| fragment.eq_ignore_ascii_case("top").then_some(0.0))
+    }
+}
+
+impl Snapshot {
+    /// Styles depend only on the document, its stylesheets and the media, so
+    /// typing in a form or an image arriving does not compute them again.
+    fn styles(&self, media: &MediaContext) -> Arc<StyleTree> {
+        let mut cache = self.styles.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((computed_for, styles)) = cache.as_ref()
+            && computed_for == media
+        {
+            return styles.clone();
+        }
+        let styles = Arc::new(oxide_style::style_document(
+            &self.document,
+            &self.sheets,
+            media,
+        ));
+        *cache = Some((*media, styles.clone()));
+        styles
+    }
+
+    fn resolve(&self, node: NodeId) -> Option<Url> {
+        let href = self.document.element(node)?.attr("href")?;
+        let url = self.base.join(href.trim()).ok()?;
+        // Script URLs would need an engine that runs scripts.
+        (url.scheme() != "javascript").then_some(url)
+    }
+
+    pub fn render(&self, media: &MediaContext, measurer: &mut dyn TextMeasurer) -> Rendered {
+        let styles = self.styles(media);
+        let viewport = (media.width, media.height);
+        let sizes = self
+            .images
+            .iter()
+            .map(|(&node, image)| (node, (image.natural.0 as f32, image.natural.1 as f32)))
+            .collect();
+        let layout = oxide_layout::layout(
+            &self.document,
+            &styles,
+            viewport,
+            &sizes,
+            &self.forms,
+            measurer,
+        );
+        let display = oxide_paint::paint(&self.document, &styles, &layout, &self.images);
+
+        let mut urls = HashMap::new();
+        let mut controls = HashSet::new();
+        for node in display.hits.iter().filter_map(|hit| hit.target) {
+            if self.document.tag(node) != Some("a") {
+                controls.insert(node);
+            } else if let Some(url) = self.resolve(node) {
+                urls.insert(node, url);
+            }
+        }
+        let mut anchors = HashMap::new();
+        for &(node, y) in &layout.anchors {
+            let Some(element) = self.document.element(node) else {
+                continue;
+            };
+            let name = element.attr("name").filter(|_| element.name == "a");
+            for key in element.id().into_iter().chain(name) {
+                anchors.entry(key.to_owned()).or_insert(y);
+            }
+        }
+        Rendered {
+            display,
+            urls,
+            controls,
+            anchors,
+        }
+    }
+}

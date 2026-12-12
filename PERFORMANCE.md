@@ -12,8 +12,10 @@ them as rough sanity checks.
 |---|---|
 | Window setup to first frame presented | 217 ms |
 | CPU time used between 4 s and 14 s after launch, one local page open | none measurable |
-| Resident memory, one local page open | about 100 MB |
+| Resident memory, one local page open (before layout had its own copy of the fonts; not measured since) | about 100 MB |
 | Style, layout and paint of a long Wikipedia article | 127 ms |
+| Same article on the layout thread, first time, including reading the fonts | 143 ms |
+| Its relayout when images arrived, reusing styles | 22 ms |
 
 ## Requirements
 

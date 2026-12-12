@@ -13,8 +13,12 @@ let rendered = page.render(&media, &mut fonts);
 // such as Redraw (render again) or Submit (load what it names).
 ```
 
-This is an early interface and will change. There is no incremental
-invalidation: any viewport change restyles and lays out the whole document.
+`page.snapshot()` gives a copy that can be rendered on another thread.
+
+This is an early interface and will change. Styles are computed again only when
+the viewport or media settings change, not after form input or when images
+arrive. Layout and painting are not incremental: every change redoes the whole
+document.
 
 ## Pipeline
 

@@ -17,9 +17,7 @@
 ## Phase 3
 
 Done: `overflow`, positioning, floats, `inline-block`, flexbox, tables, raster
-images and forms.
+images, forms, and layout on its own thread with styles reused when they cannot
+have changed. Layout itself is not incremental.
 
-Next, in order:
-
-1. Move layout off the window thread and restyle only what changed
-2. Fuzz the parsers
+Next: fuzz the parsers.

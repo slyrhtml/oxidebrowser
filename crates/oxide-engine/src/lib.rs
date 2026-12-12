@@ -7,8 +7,9 @@
 
 mod forms;
 mod images;
+mod render;
 
-use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use oxide_css::{MediaList, Stylesheet, tokenize};
 use oxide_dom::{Document, forms::FormState};
@@ -23,6 +24,7 @@ pub use oxide_layout::{Font, Rect, TextMeasurer};
 pub use oxide_network::Url;
 pub use oxide_paint::{Bitmap, DisplayItem, DisplayList, Images, ScrollOffsets};
 pub use oxide_style::{Color, FontFamily};
+pub use render::{Rendered, Snapshot, Target};
 
 /// Most external stylesheets loaded for one page.
 const MAX_STYLESHEETS: usize = 32;
@@ -60,96 +62,13 @@ pub struct Page {
     pub encoding: &'static str,
     /// Things on this page that could not be honored.
     pub notes: Vec<String>,
-    document: Document,
-    sheets: Vec<Stylesheet>,
+    document: Arc<Document>,
+    sheets: Arc<Vec<Stylesheet>>,
     base: Url,
     images: Images,
     /// What the user has typed and ticked.
     forms: FormState,
-}
-
-/// Something on a page that a click acts on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Target<'a> {
-    Link(&'a Url),
-    /// A form control or its label, for [`Page::click`].
-    Control(NodeId),
-}
-
-/// A page laid out for one viewport.
-pub struct Rendered {
-    pub display: DisplayList,
-    /// Where each `<a>` element in the display list leads.
-    urls: HashMap<NodeId, Url>,
-    /// The controls and labels in the display list.
-    controls: HashSet<NodeId>,
-    /// Vertical positions that URL fragments can scroll to.
-    pub anchors: HashMap<String, f32>,
-}
-
-impl Rendered {
-    /// Each link's area, before any scrolling or clipping, and where it leads.
-    pub fn links(&self) -> impl Iterator<Item = (Rect, &Url)> {
-        self.display
-            .hits
-            .iter()
-            .filter_map(|hit| Some((hit.rect, self.urls.get(&hit.target?)?)))
-    }
-
-    /// What would be clicked at `point`, which is relative to the top left of
-    /// a viewport of size `viewport` scrolled to `scroll`.
-    pub fn target_at(
-        &self,
-        point: [f32; 2],
-        scroll: [f32; 2],
-        viewport: [f32; 2],
-        offsets: &ScrollOffsets,
-    ) -> Option<Target<'_>> {
-        let placements = self.display.placements(scroll, viewport, offsets);
-        let at = [point[0] + scroll[0], point[1] + scroll[1]];
-        let node = self.display.target_at(at, &placements)?;
-        if let Some(url) = self.urls.get(&node) {
-            return Some(Target::Link(url));
-        }
-        self.controls
-            .contains(&node)
-            .then_some(Target::Control(node))
-    }
-
-    /// The link under `point`, as [`target_at`](Self::target_at) finds it.
-    pub fn link_at(
-        &self,
-        point: [f32; 2],
-        scroll: [f32; 2],
-        viewport: [f32; 2],
-        offsets: &ScrollOffsets,
-    ) -> Option<&Url> {
-        match self.target_at(point, scroll, viewport, offsets)? {
-            Target::Link(url) => Some(url),
-            Target::Control(_) => None,
-        }
-    }
-
-    /// A control's area, before any scrolling or clipping.
-    pub fn control_rect(&self, control: NodeId) -> Option<Rect> {
-        self.display
-            .hits
-            .iter()
-            .find(|hit| hit.target == Some(control))
-            .map(|hit| hit.rect)
-    }
-
-    /// Where a URL fragment points, if anywhere.
-    pub fn anchor(&self, fragment: &str) -> Option<f32> {
-        self.anchors
-            .get(fragment)
-            .or_else(|| {
-                let decoded = oxide_network::percent_decode(fragment);
-                self.anchors.get(String::from_utf8_lossy(&decoded).as_ref())
-            })
-            .copied()
-            .or_else(|| fragment.eq_ignore_ascii_case("top").then_some(0.0))
-    }
+    styles: render::StyleCache,
 }
 
 impl Engine {
@@ -228,14 +147,14 @@ impl Engine {
             };
             let mut sheet = Stylesheet::parse(&source);
             if !media.trim().is_empty() {
-                let condition = std::sync::Arc::new(MediaList::parse(&tokenize(&media)));
+                let condition = Arc::new(MediaList::parse(&tokenize(&media)));
                 for rule in &mut sheet.rules {
                     rule.media.push(condition.clone());
                 }
             }
             sheets.push(sheet);
         }
-        page.sheets = sheets;
+        page.sheets = Arc::new(sheets);
     }
 
     fn stylesheet(&self, base: &Url, page: &Url, href: &str) -> Result<String, LoadError> {
@@ -316,11 +235,12 @@ impl Page {
             status: 200,
             encoding: "UTF-8",
             notes,
-            document,
-            sheets,
+            document: Arc::new(document),
+            sheets: Arc::new(sheets),
             base,
             images: Images::new(),
             forms: FormState::default(),
+            styles: Default::default(),
         }
     }
 
@@ -338,55 +258,21 @@ impl Page {
         &self.document
     }
 
-    fn resolve(&self, node: NodeId) -> Option<Url> {
-        let href = self.document.element(node)?.attr("href")?;
-        let url = self.base.join(href.trim()).ok()?;
-        // Script URLs would need an engine that runs scripts.
-        (url.scheme() != "javascript").then_some(url)
+    /// Everything layout needs, to be used on another thread. Later changes to
+    /// the page do not reach it.
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            document: self.document.clone(),
+            sheets: self.sheets.clone(),
+            base: self.base.clone(),
+            images: self.images.clone(),
+            forms: self.forms.clone(),
+            styles: self.styles.clone(),
+        }
     }
 
+    /// Lays the page out here and now.
     pub fn render(&self, media: &MediaContext, measurer: &mut dyn TextMeasurer) -> Rendered {
-        let styles = oxide_style::style_document(&self.document, &self.sheets, media);
-        let viewport = (media.width, media.height);
-        let sizes = self
-            .images
-            .iter()
-            .map(|(&node, image)| (node, (image.natural.0 as f32, image.natural.1 as f32)))
-            .collect();
-        let layout = oxide_layout::layout(
-            &self.document,
-            &styles,
-            viewport,
-            &sizes,
-            &self.forms,
-            measurer,
-        );
-        let display = oxide_paint::paint(&self.document, &styles, &layout, &self.images);
-
-        let mut urls = HashMap::new();
-        let mut controls = HashSet::new();
-        for node in display.hits.iter().filter_map(|hit| hit.target) {
-            if self.document.tag(node) != Some("a") {
-                controls.insert(node);
-            } else if let Some(url) = self.resolve(node) {
-                urls.insert(node, url);
-            }
-        }
-        let mut anchors = HashMap::new();
-        for &(node, y) in &layout.anchors {
-            let Some(element) = self.document.element(node) else {
-                continue;
-            };
-            let name = element.attr("name").filter(|_| element.name == "a");
-            for key in element.id().into_iter().chain(name) {
-                anchors.entry(key.to_owned()).or_insert(y);
-            }
-        }
-        Rendered {
-            display,
-            urls,
-            controls,
-            anchors,
-        }
+        self.snapshot().render(media, measurer)
     }
 }

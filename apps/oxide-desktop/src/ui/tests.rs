@@ -312,3 +312,15 @@ fn keys_go_to_the_focused_field_until_it_loses_focus() {
     harness.text("zz");
     assert_eq!(harness.field("q"), "a");
 }
+
+#[test]
+fn a_very_deep_document_is_laid_out_without_overflowing_the_stack() {
+    let mut harness = Harness::open("index.html");
+    let deep = format!("data:text/html,{}deep", "<div>".repeat(2000));
+    harness.ui.browser.apply(Action::Navigate(deep));
+    harness.settle();
+    let tab = harness.ui.browser.tabs.active().id;
+    let state = harness.ui.pages.state(tab).unwrap();
+    assert!(state.error.is_none());
+    assert!(state.rendered().is_some());
+}

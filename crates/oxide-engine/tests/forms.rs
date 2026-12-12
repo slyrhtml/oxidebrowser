@@ -1,6 +1,6 @@
 //! Typing into, ticking and sending forms.
 
-use oxide_engine::{Effect, Key, NodeId, Page, Submission, Url};
+use oxide_engine::{Effect, Font, Key, MediaContext, NodeId, Page, Submission, TextMeasurer, Url};
 
 fn page(body: &str) -> Page {
     let url = Url::parse("https://example.com/dir/page?old=1").unwrap();
@@ -157,4 +157,53 @@ fn what_cannot_be_done_is_said() {
             "{target}"
         );
     }
+}
+
+/// Each character is 5px wide.
+struct Fixed;
+
+impl TextMeasurer for Fixed {
+    fn width(&mut self, text: &str, _: Font) -> f32 {
+        5.0 * text.chars().count() as f32
+    }
+}
+
+#[test]
+fn styles_are_kept_between_layouts_but_follow_the_viewport() {
+    let mut page = page(
+        "<style>#q { width: 100px } @media (min-width: 600px) { #q { width: 300px } }</style>
+         <input id=q>",
+    );
+    let q = id(&page, "q");
+    let width = |page: &Page, viewport: f32| {
+        let media = MediaContext {
+            width: viewport,
+            height: 400.0,
+            ..MediaContext::default()
+        };
+        let rendered = page.render(&media, &mut Fixed);
+        rendered.control_rect(q).expect("the field").width
+    };
+    let narrow = width(&page, 400.0);
+    let wide = width(&page, 800.0);
+    assert_eq!(wide - narrow, 200.0);
+    page.click(q);
+    page.type_text("typing changes no style");
+    assert_eq!(width(&page, 800.0), wide);
+    assert_eq!(width(&page, 400.0), narrow);
+}
+
+#[test]
+fn a_snapshot_does_not_change_with_the_page() {
+    let mut page = page("<input id=q>");
+    let q = id(&page, "q");
+    let before = page.snapshot();
+    page.click(q);
+    page.type_text("later");
+    let text = |snapshot: oxide_engine::Snapshot| {
+        let rendered = snapshot.render(&MediaContext::default(), &mut Fixed);
+        format!("{:?}", rendered.display.items)
+    };
+    assert!(!text(before).contains("later"));
+    assert!(text(page.snapshot()).contains("later"));
 }

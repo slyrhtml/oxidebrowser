@@ -7,17 +7,10 @@ use oxide_gpu::TextEngine;
 
 use crate::{
     browser::Browser,
+    layouter::{Job, Layouter},
     loader::{Loader, Outcome, Waker},
     tabs::{NEW_TAB_URL, TabId},
 };
-
-/// What a layout was computed for.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct LayoutKey {
-    width: f32,
-    height: f32,
-    reduced_motion: bool,
-}
 
 #[derive(Default)]
 pub struct PageState {
@@ -30,9 +23,14 @@ pub struct PageState {
     /// Kept on screen while its replacement loads.
     pub page: Option<Box<Page>>,
     pub error: Option<String>,
-    rendered: Option<(LayoutKey, Rendered)>,
-    /// The page has changed since it was laid out.
-    stale: bool,
+    /// The newest layout that has arrived. It may be a step behind the page.
+    rendered: Option<Rendered>,
+    /// Counts changes to the page that need a new layout.
+    revision: u64,
+    /// The viewport and revision last sent to be laid out.
+    requested: Option<(MediaContext, u64)>,
+    /// The viewport and revision of `rendered`.
+    arrived: Option<(MediaContext, u64)>,
     /// Top left of the visible part, in CSS pixels.
     pub scroll: [f32; 2],
     /// Scroll positions of boxes inside the page.
@@ -43,7 +41,19 @@ pub struct PageState {
 
 impl PageState {
     pub fn rendered(&self) -> Option<&Rendered> {
-        self.rendered.as_ref().map(|r| &r.1)
+        self.rendered.as_ref()
+    }
+
+    /// Whether a layout is on its way.
+    pub fn laying_out(&self) -> bool {
+        self.page.is_some() && self.requested != self.arrived
+    }
+
+    /// Drops the layout of a page that is going away.
+    fn forget_layout(&mut self) {
+        self.rendered = None;
+        self.requested = None;
+        self.arrived = None;
     }
 
     /// Which load this is.
@@ -54,7 +64,7 @@ impl PageState {
     /// Moves form focus to the next control on screen.
     pub fn focus_next(&mut self, backwards: bool) -> Effect {
         match (&mut self.page, &self.rendered) {
-            (Some(page), Some((_, rendered))) => page.focus_next(rendered, backwards),
+            (Some(page), Some(rendered)) => page.focus_next(rendered, backwards),
             _ => Effect::None,
         }
     }
@@ -63,7 +73,9 @@ impl PageState {
 pub struct Pages {
     loader: Loader,
     states: HashMap<TabId, PageState>,
-    /// Created when the first page needs it, since scanning fonts takes a while.
+    layouter: Layouter,
+    /// For drawing. Created when the first page needs it, since scanning fonts
+    /// takes a while.
     fonts: Option<TextEngine>,
     generation: u64,
 }
@@ -79,6 +91,7 @@ fn fragment(url: &str) -> Option<&str> {
 impl Pages {
     pub fn new(wake: Waker) -> Self {
         Self {
+            layouter: Layouter::new(wake.clone()),
             loader: Loader::new(wake),
             states: HashMap::new(),
             fonts: None,
@@ -95,7 +108,9 @@ impl Pages {
     }
 
     pub fn loading(&self) -> bool {
-        self.states.values().any(|s| s.loading || s.awaiting_images)
+        self.states
+            .values()
+            .any(|s| s.loading || s.awaiting_images || s.laying_out())
     }
 
     /// Brings page states in line with the tabs, starting loads as needed.
@@ -168,7 +183,7 @@ impl Pages {
     /// Marks a page to be laid out again, keeping what is on screen until then.
     pub fn invalidate(&mut self, tab: TabId) {
         if let Some(state) = self.states.get_mut(&tab) {
-            state.stale = true;
+            state.revision += 1;
         }
     }
 
@@ -185,8 +200,9 @@ impl Pages {
         }
     }
 
-    /// Takes finished loads.
+    /// Takes finished loads and layouts.
     pub fn poll(&mut self, browser: &mut Browser) {
+        self.take_layouts();
         while let Some(loaded) = self.loader.poll() {
             let Some(state) = self.states.get_mut(&loaded.tab) else {
                 continue;
@@ -201,14 +217,14 @@ impl Pages {
                     if let Some(page) = &mut state.page {
                         page.add_images(images);
                         // Lay out again, keeping the scroll position.
-                        state.rendered = None;
+                        state.revision += 1;
                     }
                     continue;
                 }
             };
             state.loading = false;
             state.awaiting_images = more;
-            state.rendered = None;
+            state.forget_layout();
             state.scroll = [0.0, 0.0];
             state.offsets.clear();
             browser.titles.remove(&loaded.tab);
@@ -238,7 +254,29 @@ impl Pages {
         }
     }
 
-    /// Lays out the tab's page for a viewport in CSS pixels, if it has changed.
+    fn take_layouts(&mut self) {
+        while let Some(done) = self.layouter.poll() {
+            let Some(state) = self.states.get_mut(&done.tab) else {
+                continue;
+            };
+            // One for a page that has since been replaced is of no use.
+            if state.generation != done.generation || state.requested.is_none() {
+                continue;
+            }
+            state.arrived = Some((done.media, done.revision));
+            match done.rendered {
+                Some(rendered) => state.rendered = Some(rendered),
+                None => {
+                    state.page = None;
+                    state.forget_layout();
+                    state.error = Some("Oxide failed while laying out this page".to_owned());
+                }
+            }
+        }
+    }
+
+    /// Asks for the tab's page to be laid out for a viewport in CSS pixels, if
+    /// that has not been asked, and keeps scrolling within what there is.
     pub fn layout(&mut self, tab: TabId, size: [f32; 2], reduced_motion: bool) {
         let Some(state) = self.states.get_mut(&tab) else {
             return;
@@ -246,27 +284,26 @@ impl Pages {
         let Some(page) = &state.page else {
             return;
         };
-        let key = LayoutKey {
+        let media = MediaContext {
             width: size[0],
             height: size[1],
+            // Page dark mode needs `color-scheme` support first.
+            dark: false,
             reduced_motion,
         };
-        let stale = std::mem::take(&mut state.stale);
-        if stale || state.rendered.as_ref().is_none_or(|(k, _)| *k != key) {
-            let fonts = self.fonts.get_or_insert_with(TextEngine::new);
-            let media = MediaContext {
-                width: size[0],
-                height: size[1],
-                // Page dark mode needs `color-scheme` support first.
-                dark: false,
-                reduced_motion,
-            };
-            let started = std::time::Instant::now();
-            let rendered = page.render(&media, fonts);
-            tracing::debug!(ms = started.elapsed().as_millis(), "layout");
-            state.rendered = Some((key, rendered));
+        let wanted = Some((media, state.revision));
+        if state.requested != wanted
+            && self.layouter.send(Job {
+                tab,
+                generation: state.generation,
+                revision: state.revision,
+                media,
+                page: page.snapshot(),
+            })
+        {
+            state.requested = wanted;
         }
-        if let Some((_, rendered)) = &state.rendered {
+        if let Some(rendered) = &state.rendered {
             if let Some(name) = state.fragment.take()
                 && let Some(y) = rendered.anchor(&name)
             {
@@ -285,7 +322,8 @@ impl Pages {
     /// The fonts and the tab's layout, for drawing.
     pub fn drawable(&mut self, tab: TabId) -> Option<(&mut TextEngine, &Rendered, &PageState)> {
         let state = self.states.get(&tab)?;
-        let (_, rendered) = state.rendered.as_ref()?;
-        Some((self.fonts.as_mut()?, rendered, state))
+        let rendered = state.rendered.as_ref()?;
+        let fonts = self.fonts.get_or_insert_with(TextEngine::new);
+        Some((fonts, rendered, state))
     }
 }

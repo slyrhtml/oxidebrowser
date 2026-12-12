@@ -101,7 +101,10 @@ impl Ui {
         self.pages
             .layout(tab, size, self.browser.settings.reduced_motion);
 
-        let loading = self.pages.state(tab).is_some_and(|s| s.loading);
+        let loading = self
+            .pages
+            .state(tab)
+            .is_some_and(|s| s.loading || s.laying_out());
         let has_page = self
             .pages
             .state(tab)
@@ -169,7 +172,7 @@ impl Ui {
         }
         self.menu(ui, rect, actions);
 
-        // Show what input changed in this frame rather than the next.
+        // Send what input changed to be laid out without waiting for a frame.
         self.pages
             .layout(tab, size, self.browser.settings.reduced_motion);
         let Some(state) = self.pages.state(tab) else {

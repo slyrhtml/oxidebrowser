@@ -33,8 +33,8 @@ never reach privileged browser capabilities.
   run.
 - Images are decoded by pure-Rust decoders, inside the browser process. A panic
   in one costs only that image.
-- A panic while loading a page is caught and reported. A panic during layout or
-  drawing still ends the browser.
+- A panic while loading or laying out a page is caught and reported. A panic
+  during drawing still ends the browser.
 
 The parsers have not been fuzzed.
 

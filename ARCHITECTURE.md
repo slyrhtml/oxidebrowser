@@ -20,16 +20,22 @@ URL -> fetch -> decode -> HTML tokenizer -> tree builder -> Document
 | `oxide-network` | Loading and access policy | partial |
 | `oxide-engine` | Ties the pipeline together ([ENGINE.md](ENGINE.md)) | partial |
 | `oxide-gpu` | Fonts and wgpu drawing | partial |
-| `apps/oxide-desktop` | Window, interface, tabs, loader threads | partial |
+| `apps/oxide-desktop` | Window, interface, tabs, loader and layout threads | partial |
 
 `oxide-layout` sees fonts only through a `TextMeasurer` trait, so the engine is
 testable without a GPU.
 
 ## Threads
 
-The window thread runs the interface, layout and drawing. Four loader threads do
-network, parsing of documents and stylesheets, and nothing else. Large pages can
-make the window thread stutter during layout.
+- The window thread runs the interface and drawing.
+- One layout thread runs style, layout and painting into a display list. It
+  works on a snapshot of the page, so the window thread can keep changing the
+  page. Only the newest request of each tab is done.
+- Four loader threads fetch, parse and decode images.
+
+The window draws the last layout that arrived, which may be a step behind. Both
+the layout and window threads hold the system's fonts, one to measure and one
+to draw.
 
 ## Planned process model
 
