@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use oxide_dom::{Document, NodeData, NodeId};
+use oxide_dom::{Document, Element, NodeData, NodeId};
 use oxide_style::{Color, ComputedStyle, Display, Float, Length, ListStyle, StyleTree};
 
 #[derive(Debug)]
@@ -107,8 +107,13 @@ impl Builder<'_> {
         };
         let mut blocks = Vec::new();
         let mut pending = Pending::default();
-        self.children(node, &span, &mut pending, &mut blocks);
-        let content = if blocks.is_empty() {
+        let flex = style.display.is_flex();
+        if flex {
+            self.flex_items(node, &span, &mut blocks);
+        } else {
+            self.children(node, &span, &mut pending, &mut blocks);
+        }
+        let content = if blocks.is_empty() && !flex {
             BoxContent::Inline(pending.items)
         } else {
             flush(&mut pending, &span.style, &mut blocks);
@@ -120,6 +125,41 @@ impl Builder<'_> {
             marker,
             content,
         }
+    }
+
+    /// Every child of a flex container is an item: elements as blocks, and
+    /// each run of text wrapped in one.
+    fn flex_items(&self, node: NodeId, span: &Span, items: &mut Vec<LayoutBox>) {
+        let mut text = Pending::default();
+        for &child in self.doc.children(node) {
+            match self.doc.data(child) {
+                NodeData::Text(content) => text
+                    .items
+                    .push(InlineItem::Text(content.clone(), span.clone())),
+                NodeData::Element(element) => {
+                    let Some(style) = self.styles.get(child) else {
+                        continue;
+                    };
+                    flush(&mut text, &span.style, items);
+                    let mut style = style.as_ref().clone();
+                    style.blockify();
+                    style.float = Float::None;
+                    let style = Arc::new(style);
+                    let mut item = self.block(child, style.clone(), span.link, None);
+                    let replaced = Span {
+                        style,
+                        background: Color::TRANSPARENT,
+                        link: span.link,
+                    };
+                    if let Some(content) = replacement(element, &replaced) {
+                        item.content = BoxContent::Inline(content);
+                    }
+                    items.push(item);
+                }
+                _ => {}
+            }
+        }
+        flush(&mut text, &span.style, items);
     }
 
     fn children(
@@ -189,7 +229,7 @@ impl Builder<'_> {
             });
             return;
         }
-        if style.display == Display::InlineBlock {
+        if style.display.is_atomic() {
             if let Some(anchor) = self.anchor_of(node) {
                 pending.items.push(InlineItem::Anchor(anchor));
             }
@@ -229,26 +269,9 @@ impl Builder<'_> {
         if before != 0.0 {
             pending.items.push(InlineItem::Gap(before, span.clone()));
         }
-        match element.name.as_str() {
-            "br" => pending.items.push(InlineItem::Break),
-            // Images and form controls are not drawn yet; show their text.
-            "img" => {
-                if let Some(alt) = element.attr("alt").filter(|a| !a.is_empty()) {
-                    pending
-                        .items
-                        .push(InlineItem::Text(format!("[{alt}]"), span.clone()));
-                }
-            }
-            "input" => {
-                let label = element
-                    .attr("value")
-                    .or_else(|| element.attr("placeholder"))
-                    .unwrap_or("");
-                pending
-                    .items
-                    .push(InlineItem::Text(format!("[{label}]"), span.clone()));
-            }
-            _ => self.children(node, &span, pending, blocks),
+        match replacement(element, &span) {
+            Some(content) => pending.items.extend(content),
+            None => self.children(node, &span, pending, blocks),
         }
         if after != 0.0 {
             pending.items.push(InlineItem::Gap(after, span));
@@ -264,12 +287,37 @@ impl Builder<'_> {
                     && style.float == Float::None
                     && match style.display {
                         Display::Inline => self.contains_block(child),
-                        Display::InlineBlock => false,
+                        Display::InlineBlock | Display::InlineFlex => false,
                         _ => true,
                     }
             })
         })
     }
+}
+
+/// What stands in for an element whose content is not its children. Images and
+/// form controls are not drawn yet, so their text is shown.
+fn replacement(element: &Element, span: &Span) -> Option<Vec<InlineItem>> {
+    let text = match element.name.as_str() {
+        "br" => return Some(vec![InlineItem::Break]),
+        "img" => element
+            .attr("alt")
+            .filter(|a| !a.is_empty())
+            .map(|alt| format!("[{alt}]")),
+        "input" => {
+            let label = element
+                .attr("value")
+                .or_else(|| element.attr("placeholder"))
+                .unwrap_or("");
+            Some(format!("[{label}]"))
+        }
+        _ => return None,
+    };
+    Some(
+        text.map(|text| InlineItem::Text(text, span.clone()))
+            .into_iter()
+            .collect(),
+    )
 }
 
 /// Wraps pending inline content in an anonymous block.

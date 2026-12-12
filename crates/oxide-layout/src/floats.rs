@@ -158,18 +158,66 @@ impl<'t> Context<'_, 't> {
         ]
         .map(|m: Option<Length>| m.map_or(0.0, |l| l.resolve(containing.width)));
         let width = self.shrink_to_fit(node, containing.width);
+        let mut loose = self.lay(node, containing, width, None);
+        loose.margin = margin;
+        loose
+    }
+
+    /// Lays a box out at the origin with the content size given.
+    pub(crate) fn lay(
+        &mut self,
+        node: &'t LayoutBox,
+        containing: Containing,
+        width: f32,
+        height: Option<f32>,
+    ) -> Loose {
         let start = self.mark();
         let forced = Forced {
             width: Some(width),
-            height: None,
+            height,
+            isolated: true,
         };
         let fragment = self.block(node, 0.0, 0.0, containing, forced, false);
         Loose {
             fragment,
-            margin,
+            margin: [0.0; 4],
             start,
             end: self.mark(),
         }
+    }
+
+    /// The height `lay` would give a box, leaving no trace of having tried.
+    pub(crate) fn probe(
+        &mut self,
+        node: &'t LayoutBox,
+        containing: Containing,
+        width: f32,
+        height: Option<f32>,
+    ) -> f32 {
+        // Cached, since containers nest and each tries its items.
+        let key = (
+            std::ptr::from_ref(node),
+            width.to_bits(),
+            containing.width.to_bits(),
+            containing.height.map(f32::to_bits),
+        );
+        if let Some(&tried) = self.probes.get(&key) {
+            return tried;
+        }
+        let loose = self.lay(node, containing, width, height);
+        self.forget(loose.start);
+        let tall = loose.fragment.rect.height;
+        self.probes.insert(key, tall);
+        tall
+    }
+
+    /// Drops what was recorded after a mark.
+    fn forget(&mut self, mark: Mark) {
+        self.anchors.truncate(mark.anchors);
+        if let Some(waiting) = self.pending.last_mut() {
+            waiting.truncate(mark.waiting);
+        }
+        self.fixed.truncate(mark.fixed);
     }
 
     /// Moves a loose box so its margin box starts at `(x, y)`.

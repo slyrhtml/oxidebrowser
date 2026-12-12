@@ -1,7 +1,7 @@
 //! Intrinsic widths: how narrow a box can be made, and how wide it would be if
 //! nothing wrapped. Shrink-to-fit sizing needs both.
 
-use oxide_style::{Float, Length};
+use oxide_style::{ComputedStyle, FlexDirection, FlexWrap, Float, Length};
 
 use crate::{
     block::{Context, padding},
@@ -23,6 +23,9 @@ impl<'t> Context<'_, 't> {
         self.floats.push(Floats::default());
         let widths = match &node.content {
             BoxContent::Inline(items) => inline::widths(self, items, &node.style),
+            BoxContent::Blocks(children) if node.style.display.is_flex() => {
+                self.flex_widths(&node.style, children)
+            }
             BoxContent::Blocks(children) => {
                 let (mut narrowest, mut widest): (f32, f32) = (0.0, 0.0);
                 // Floats in a run sit side by side when there is room.
@@ -45,6 +48,41 @@ impl<'t> Context<'_, 't> {
         self.measuring = measuring;
         self.widths.insert(key, widths);
         widths
+    }
+
+    /// A row's items sit side by side; a column's are stacked.
+    fn flex_widths(&mut self, style: &ComputedStyle, children: &'t [LayoutBox]) -> (f32, f32) {
+        let flex = style.flex;
+        let row = matches!(
+            flex.direction,
+            FlexDirection::Row | FlexDirection::RowReverse
+        );
+        let gap = match flex.column_gap {
+            Length::Px(px) => px,
+            Length::Percent(_) => 0.0,
+        };
+        let (mut narrowest, mut widest): (f32, f32) = (0.0, 0.0);
+        let mut count = 0;
+        for child in children.iter().filter(|c| !c.style.out_of_flow()) {
+            let (min, max) = self.outer_widths(child);
+            if row {
+                widest += max;
+                if flex.wrap == FlexWrap::NoWrap {
+                    narrowest += min;
+                } else {
+                    narrowest = narrowest.max(min);
+                }
+                count += 1;
+            } else {
+                narrowest = narrowest.max(min);
+                widest = widest.max(max);
+            }
+        }
+        let gaps = f32::from(u16::try_from(count).unwrap_or(u16::MAX).saturating_sub(1)) * gap;
+        if flex.wrap == FlexWrap::NoWrap {
+            narrowest += gaps;
+        }
+        (narrowest, widest + gaps)
     }
 
     /// The content width of a float or `inline-block` in a containing block

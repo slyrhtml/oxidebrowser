@@ -135,11 +135,109 @@ pub(crate) fn expand(name: &str, value: &[Token]) -> Vec<(String, Vec<Token>)> {
                 });
             vec![("background-color".to_owned(), color_part)]
         }
+        "flex" => flex_shorthand(value, &parts, global),
+        "flex-flow" => {
+            let pick = |words: &[&str], fallback: &str| {
+                parts
+                    .iter()
+                    .find(|p| keyword(p).is_some_and(|w| words.contains(&w.as_str())))
+                    .map_or_else(|| vec![Token::Ident(fallback.to_owned())], |p| p.to_vec())
+            };
+            if global {
+                vec![one("flex-direction", value), one("flex-wrap", value)]
+            } else {
+                vec![
+                    (
+                        "flex-direction".to_owned(),
+                        pick(&["row", "row-reverse", "column", "column-reverse"], "row"),
+                    ),
+                    (
+                        "flex-wrap".to_owned(),
+                        pick(&["nowrap", "wrap", "wrap-reverse"], "nowrap"),
+                    ),
+                ]
+            }
+        }
+        "gap" | "grid-gap" => match parts[..] {
+            [_] => vec![one("row-gap", value), one("column-gap", value)],
+            [row, column] => vec![one("row-gap", row), one("column-gap", column)],
+            _ => Vec::new(),
+        },
+        "place-content" => match parts[..] {
+            [_] => vec![one("align-content", value), one("justify-content", value)],
+            [align, justify] => vec![one("align-content", align), one("justify-content", justify)],
+            _ => Vec::new(),
+        },
+        "place-items" => parts
+            .first()
+            .map(|align| one("align-items", align))
+            .into_iter()
+            .collect(),
         "text-decoration" => vec![one("text-decoration-line", value)],
         "list-style" => vec![one("list-style-type", value)],
         "font" => font_shorthand(value, &parts, global),
         _ => vec![one(name, value)],
     }
+}
+
+/// `flex: none | [grow shrink? || basis]`
+fn flex_shorthand(value: &[Token], parts: &[&[Token]], global: bool) -> Vec<(String, Vec<Token>)> {
+    let names = ["flex-grow", "flex-shrink", "flex-basis"];
+    if global {
+        return names.map(|n| (n.to_owned(), value.to_vec())).into();
+    }
+    let number = |n: f32| vec![Token::Number(n)];
+    let auto = vec![Token::Ident("auto".to_owned())];
+    let values = match keyword(value).as_deref() {
+        Some("none") => [number(0.0), number(0.0), auto],
+        Some("auto") => [number(1.0), number(1.0), auto],
+        _ => {
+            let mut factors = Vec::new();
+            let mut basis = None;
+            for part in parts {
+                match part {
+                    // A third number can only be a zero basis.
+                    [Token::Number(n)] if factors.len() < 2 => factors.push(*n),
+                    _ if basis.is_none() => basis = Some(part.to_vec()),
+                    _ => return Vec::new(),
+                }
+            }
+            if factors.is_empty() && basis.is_none() {
+                return Vec::new();
+            }
+            [
+                number(factors.first().copied().unwrap_or(1.0)),
+                number(factors.get(1).copied().unwrap_or(1.0)),
+                // With only factors given, items start from nothing.
+                basis.unwrap_or_else(|| vec![Token::Percentage(0.0)]),
+            ]
+        }
+    };
+    names.into_iter().map(str::to_owned).zip(values).collect()
+}
+
+/// The first word of a `justify-content` or `align-content` value.
+fn distribution(word: &str) -> Option<Distribution> {
+    Some(match word {
+        "normal" | "stretch" => Distribution::Normal,
+        "flex-start" | "start" | "left" | "baseline" => Distribution::Start,
+        "flex-end" | "end" | "right" => Distribution::End,
+        "center" => Distribution::Center,
+        "space-between" => Distribution::SpaceBetween,
+        "space-around" => Distribution::SpaceAround,
+        "space-evenly" => Distribution::SpaceEvenly,
+        _ => return None,
+    })
+}
+
+fn alignment(word: &str) -> Option<Align> {
+    Some(match word {
+        "normal" | "stretch" => Align::Stretch,
+        "flex-start" | "start" | "self-start" | "baseline" => Align::Start,
+        "flex-end" | "end" | "self-end" => Align::End,
+        "center" => Align::Center,
+        _ => return None,
+    })
 }
 
 /// `font: [style] [weight] size[/line-height] family`
@@ -298,6 +396,18 @@ fn copy(name: &str, from: &ComputedStyle, to: &mut ComputedStyle) {
         "max-height" => to.max_height = from.max_height,
         "position" => to.position = from.position,
         "float" => to.float = from.float,
+        "flex-direction" => to.flex.direction = from.flex.direction,
+        "flex-wrap" => to.flex.wrap = from.flex.wrap,
+        "justify-content" => to.flex.justify_content = from.flex.justify_content,
+        "align-content" => to.flex.align_content = from.flex.align_content,
+        "align-items" => to.flex.align_items = from.flex.align_items,
+        "align-self" => to.flex.align_self = from.flex.align_self,
+        "flex-grow" => to.flex.grow = from.flex.grow,
+        "flex-shrink" => to.flex.shrink = from.flex.shrink,
+        "flex-basis" => to.flex.basis = from.flex.basis,
+        "order" => to.flex.order = from.flex.order,
+        "row-gap" => to.flex.row_gap = from.flex.row_gap,
+        "column-gap" => to.flex.column_gap = from.flex.column_gap,
         "clear" => to.clear = from.clear,
         "top" => to.offsets.top = from.offsets.top,
         "right" => to.offsets.right = from.offsets.right,
@@ -389,14 +499,13 @@ fn set(style: &mut ComputedStyle, name: &str, value: &[Token], context: Context<
             style.display = match word? {
                 "none" => Display::None,
                 "inline" | "contents" | "table-cell" => Display::Inline,
-                "inline-block" | "inline-flex" | "inline-grid" | "inline-table" => {
-                    Display::InlineBlock
-                }
+                "inline-block" | "inline-grid" | "inline-table" => Display::InlineBlock,
+                "flex" | "-webkit-flex" => Display::Flex,
+                "inline-flex" => Display::InlineFlex,
                 "list-item" => Display::ListItem,
-                // Flex, grid and tables are laid out as blocks for now.
-                "block" | "flex" | "grid" | "flow-root" | "table" | "table-row"
-                | "table-row-group" | "table-header-group" | "table-footer-group"
-                | "table-caption" => Display::Block,
+                // Grid and tables are laid out as blocks for now.
+                "block" | "grid" | "flow-root" | "table" | "table-row" | "table-row-group"
+                | "table-header-group" | "table-footer-group" | "table-caption" => Display::Block,
                 _ => return None,
             }
         }
@@ -525,6 +634,71 @@ fn set(style: &mut ComputedStyle, name: &str, value: &[Token], context: Context<
         "max-width" => style.max_width = size()?,
         "min-height" => style.min_height = size()?,
         "max-height" => style.max_height = size()?,
+        "flex-direction" => {
+            style.flex.direction = match word? {
+                "row" => FlexDirection::Row,
+                "row-reverse" => FlexDirection::RowReverse,
+                "column" => FlexDirection::Column,
+                "column-reverse" => FlexDirection::ColumnReverse,
+                _ => return None,
+            }
+        }
+        "flex-wrap" => {
+            style.flex.wrap = match word? {
+                "nowrap" => FlexWrap::NoWrap,
+                "wrap" => FlexWrap::Wrap,
+                "wrap-reverse" => FlexWrap::WrapReverse,
+                _ => return None,
+            }
+        }
+        // `safe` and `unsafe` may come before the keyword, so take the last.
+        "justify-content" => {
+            style.flex.justify_content = distribution(&keyword(parts.last()?)?)?;
+        }
+        "align-content" => {
+            style.flex.align_content = distribution(&keyword(parts.last()?)?)?;
+        }
+        "align-items" => style.flex.align_items = alignment(&keyword(parts.last()?)?)?,
+        "align-self" => {
+            style.flex.align_self = match word {
+                Some("auto") => None,
+                _ => Some(alignment(&keyword(parts.last()?)?)?),
+            }
+        }
+        "flex-grow" | "flex-shrink" => {
+            let [Token::Number(n)] = value else {
+                return None;
+            };
+            let factor = (*n >= 0.0).then_some(*n)?;
+            if name == "flex-grow" {
+                style.flex.grow = factor;
+            } else {
+                style.flex.shrink = factor;
+            }
+        }
+        "flex-basis" => {
+            style.flex.basis = match word {
+                Some("auto" | "content" | "max-content") => None,
+                _ => Some(non_negative()?),
+            }
+        }
+        "order" => {
+            style.flex.order = match value {
+                [Token::Number(n)] if n.fract() == 0.0 => *n as i32,
+                _ => return None,
+            }
+        }
+        "row-gap" | "column-gap" => {
+            let gap = match word {
+                Some("normal") => Length::ZERO,
+                _ => non_negative()?,
+            };
+            if name == "row-gap" {
+                style.flex.row_gap = gap;
+            } else {
+                style.flex.column_gap = gap;
+            }
+        }
         "float" => {
             style.float = match word? {
                 "left" | "inline-start" => Float::Left,

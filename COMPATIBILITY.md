@@ -8,7 +8,7 @@ Status words: **implemented**, **partial**, **planned**, **unsupported**.
 | Character encodings | implemented via `encoding_rs`: BOM, HTTP charset, `<meta>` prescan |
 | HTML parsing | partial, see below |
 | CSS parsing and cascade | partial, see below |
-| Layout | partial: block flow, inline text, lists, floats, positioning, overflow; see below |
+| Layout | partial: block flow, inline text, lists, floats, flexbox, positioning, overflow; see below |
 | Networking | partial: HTTP/1.1, HTTPS, `file:`, `data:`; no cookies or cache |
 | JavaScript | unsupported |
 | Web APIs | unsupported |
@@ -45,9 +45,10 @@ Computing a property does not mean it is drawn yet; that depends on layout.
   transform, white-space, list style, margin, padding, border, border-radius,
   width, height, min/max width and height, box-sizing, `opacity: 0`, position,
   offsets and `inset`, `z-index`, overflow, float, clear and
-  `display: inline-block`.
+  `display: inline-block`, and the flexbox properties including `gap` and
+  `order`.
 - **Units:** px, em, rem, ex, ch, %, viewport units, absolute units.
-- **Unsupported:** flexbox and grid (laid out as blocks), tables,
+- **Unsupported:** grid (laid out as blocks), tables,
   `vertical-align`, transforms, transitions, animations, `calc()`, background
   images, `@import`, `@supports`, `@font-face`, `@keyframes`, CSS nesting.
 
@@ -61,6 +62,10 @@ line-through.
 Floats: text wraps around them, `clear` moves past them, and boxes such as
 `overflow: hidden` ones contain and avoid them. `inline-block` boxes shrink to
 fit and sit on the text baseline.
+
+Flexbox: rows and columns, reversing and wrapping, growing and shrinking,
+justification, alignment, auto margins and gaps. Baseline alignment behaves as
+`start`, and the automatic minimum height of an item in a column is approximate.
 
 Positioning: relative, absolute and fixed boxes, painted in stacking order. A
 sticky box is treated as static. Offsets on inline elements are ignored.

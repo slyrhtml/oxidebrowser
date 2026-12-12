@@ -8,6 +8,7 @@ use oxide_style::{Clear, ComputedStyle, Edges, Float, Length, Position};
 use crate::{
     BoxFragment, Content, Font, Rect, TextMeasurer, TextRun,
     boxes::{BoxContent, LayoutBox},
+    flex,
     floats::Floats,
     inline,
     positioned::Deferred,
@@ -108,7 +109,12 @@ pub(crate) struct Containing {
 pub(crate) struct Forced {
     pub width: Option<f32>,
     pub height: Option<f32>,
+    /// Laid out apart from its surroundings, as a float or flex item is.
+    pub isolated: bool,
 }
+
+/// A box, its width, and the width and height of its containing block.
+pub(crate) type ProbeKey = (*const LayoutBox, u32, u32, Option<u32>);
 
 /// `'t` is the box tree being laid out.
 pub(crate) struct Context<'a, 't> {
@@ -124,6 +130,8 @@ pub(crate) struct Context<'a, 't> {
     /// Set while finding intrinsic widths, when nothing is being placed.
     pub measuring: bool,
     pub widths: HashMap<*const LayoutBox, (f32, f32)>,
+    /// Heights of trial layouts, by box and the widths tried.
+    pub probes: HashMap<ProbeKey, f32>,
 }
 
 impl<'a, 't> Context<'a, 't> {
@@ -141,6 +149,7 @@ impl<'a, 't> Context<'a, 't> {
             floats: Vec::new(),
             measuring: false,
             widths: HashMap::new(),
+            probes: HashMap::new(),
         }
     }
 
@@ -245,7 +254,7 @@ impl<'a, 't> Context<'a, 't> {
         if establishes {
             self.pending.push(Vec::new());
         }
-        let own_floats = is_root || style.establishes_context();
+        let own_floats = is_root || forced.isolated || style.establishes_context();
         if own_floats {
             self.floats.push(Floats::default());
         }
@@ -261,6 +270,21 @@ impl<'a, 't> Context<'a, 't> {
                 };
                 let (lines, height) = inline::layout(self, items, style, area, inner, &mut floated);
                 (Content::Lines(lines), height)
+            }
+            BoxContent::Blocks(children) if style.display.is_flex() => {
+                let area = Rect {
+                    x: content_x,
+                    y: content_y,
+                    width,
+                    height: 0.0,
+                };
+                let limits = (
+                    definite(style.min_height).unwrap_or(0.0),
+                    definite(style.max_height).unwrap_or(f32::INFINITY),
+                );
+                let area = flex::container(area, inner.height, limits);
+                let (fragments, height) = self.flex(style, children, area);
+                (Content::Boxes(fragments), height)
             }
             BoxContent::Blocks(children) => {
                 let mut fragments = Vec::with_capacity(children.len());
@@ -279,7 +303,8 @@ impl<'a, 't> Context<'a, 't> {
                     }
                     // The first child's margin may already have been applied
                     // outside this box. The root never collapses with children.
-                    let absorbed = first && !is_root && open_top(style, containing.width);
+                    let absorbed =
+                        first && !is_root && !forced.isolated && open_top(style, containing.width);
                     first = false;
                     let gap = if absorbed {
                         0.0
@@ -308,7 +333,7 @@ impl<'a, 't> Context<'a, 't> {
                     self.offset_relative(&mut fragment, &child.style, inner, start);
                     fragments.push(fragment);
                 }
-                if is_root || !open_bottom(style, containing.width) {
+                if is_root || forced.isolated || !open_bottom(style, containing.width) {
                     cursor += previous.value();
                 }
                 (Content::Boxes(fragments), (cursor - content_y).max(0.0))

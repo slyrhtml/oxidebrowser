@@ -264,3 +264,92 @@ fn inline_blocks_shrink_to_fit_and_sit_in_lines() {
     assert_eq!((wrapped.x, wrapped.width), (0.0, 100.0));
     assert!(wrapped.height > 10.0);
 }
+
+/// The `x` and width of each box named.
+fn across(result: &(Document, Layout), ids: &[&str]) -> Vec<(f32, f32)> {
+    ids.iter()
+        .map(|id| (rect(result, id).x, rect(result, id).width))
+        .collect()
+}
+
+#[test]
+fn flex_rows_share_space_by_grow_and_shrink() {
+    let result = run(
+        "body { width: 100px } div { display: flex; height: 10px }
+         #a { flex: 1 } #b { flex: 3 } #c { width: 20px; flex: none }
+         #d, #e { width: 80px } #e { flex-shrink: 3 }",
+        "<div><p id=a></p><p id=b></p><p id=c></p></div><div><p id=d></p><p id=e></p></div>\
+         <style>p { margin: 0 }</style>",
+    );
+    assert_eq!(
+        across(&result, &["a", "b", "c"]),
+        [(0.0, 20.0), (20.0, 60.0), (80.0, 20.0)]
+    );
+    assert_eq!(across(&result, &["d", "e"]), [(0.0, 65.0), (65.0, 35.0)]);
+}
+
+#[test]
+fn flex_items_do_not_shrink_below_their_longest_word() {
+    let result = run(
+        "body { width: 100px } div { display: flex } #a { flex-basis: 100px }
+         #b { flex-basis: 100px }",
+        "<div><span id=a>abcdefghijklmnop</span><span id=b>cd</span></div>",
+    );
+    assert_eq!(across(&result, &["a", "b"]), [(0.0, 80.0), (80.0, 20.0)]);
+}
+
+#[test]
+fn flex_justifies_aligns_and_honors_auto_margins() {
+    let result = run(
+        "body { width: 100px } .row { display: flex; height: 40px; gap: 4px }
+         i { display: block; width: 10px; height: 10px }
+         #j { justify-content: space-between; align-items: center }
+         #last { margin-left: auto } #e { align-self: flex-end }
+         #s { height: auto }",
+        "<div class=row id=j><i id=a></i><i id=b></i><i id=c></i></div>\
+         <div class=row><i id=s></i><i id=e></i><i id=last></i></div>",
+    );
+    assert_eq!(
+        across(&result, &["a", "b", "c"]),
+        [(0.0, 10.0), (45.0, 10.0), (90.0, 10.0)]
+    );
+    assert_eq!(rect(&result, "a").y, 15.0);
+    assert_eq!(rect(&result, "s").height, 40.0);
+    assert_eq!(rect(&result, "e").y, 70.0);
+    assert_eq!(rect(&result, "last").x, 90.0);
+}
+
+#[test]
+fn flex_wraps_into_lines() {
+    let result = run(
+        "body { width: 100px } #f { display: flex; flex-wrap: wrap; row-gap: 5px }
+         p { width: 40px; height: 10px; margin: 0 }",
+        "<div id=f><p id=a></p><p id=b></p><p id=c></p></div>",
+    );
+    assert_eq!(rect(&result, "c").x, 0.0);
+    assert_eq!(rect(&result, "c").y, 15.0);
+    assert_eq!(rect(&result, "f").height, 25.0);
+}
+
+#[test]
+fn flex_columns_stack_and_fill_a_minimum_height() {
+    let result = run(
+        "#f { display: flex; flex-direction: column; min-height: 100px; width: 50px }
+         #main { flex: 1 } p { margin: 0 }",
+        "<div id=f><p id=head>ab</p><p id=main></p><p id=foot>cd</p></div>",
+    );
+    assert_eq!(rect(&result, "head").height, 10.0);
+    assert_eq!(rect(&result, "main").height, 80.0);
+    assert_eq!(rect(&result, "foot").y, 90.0);
+    assert_eq!(rect(&result, "foot").width, 50.0);
+}
+
+#[test]
+fn nested_flex_containers_stay_fast() {
+    let open = "<div style='display:flex'><div style='display:flex;flex-direction:column'>";
+    let html = format!("{}text{}", open.repeat(20), "</div></div>".repeat(20));
+    let started = std::time::Instant::now();
+    let result = run("", &html);
+    assert_eq!(text(&result), ["text"]);
+    assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+}

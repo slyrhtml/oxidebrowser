@@ -15,8 +15,9 @@ use oxide_css::{Declaration, MediaContext, Selector, Stylesheet, Token, parse_de
 use oxide_dom::{Document, NodeId};
 
 pub use computed::{
-    Border, Clear, ComputedStyle, CustomProperties, Decoration, Display, Edges, Float, FontFamily,
-    LineHeight, ListStyle, Overflow, Position, TextAlign, TextTransform, WhiteSpace,
+    Align, Border, Clear, ComputedStyle, CustomProperties, Decoration, Display, Distribution,
+    Edges, FlexDirection, FlexStyle, FlexWrap, Float, FontFamily, LineHeight, ListStyle, Overflow,
+    Position, TextAlign, TextTransform, WhiteSpace,
 };
 pub use matching::matches;
 pub use values::{Color, Length};
@@ -296,10 +297,8 @@ fn compute(declarations: &[&Declaration], context: Context<'_>) -> ComputedStyle
     if style.out_of_flow() {
         style.float = Float::None;
     }
-    if (style.out_of_flow() || style.float != Float::None)
-        && matches!(style.display, Display::Inline | Display::InlineBlock)
-    {
-        style.display = Display::Block;
+    if style.out_of_flow() || style.float != Float::None {
+        style.blockify();
     }
     style
 }

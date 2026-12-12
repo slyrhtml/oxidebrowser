@@ -154,6 +154,7 @@ impl<'t> Context<'_, 't> {
         let forced = Forced {
             width: Some(width),
             height,
+            isolated: false,
         };
         let mut fragment = self.block(node, 0.0, 0.0, containing, forced, false);
         let end = self.mark();

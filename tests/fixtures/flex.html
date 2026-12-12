@@ -1,0 +1,49 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Flexbox</title>
+<style>
+  body { font-family: sans-serif; margin: 0; display: flex; flex-direction: column;
+         min-height: 100vh; }
+  header { display: flex; align-items: center; gap: 16px; padding: 10px 20px; background: #222;
+           color: white; }
+  header a { color: white; text-decoration: none; }
+  header .brand { font-weight: bold; font-size: 1.3em; }
+  header .end { margin-left: auto; }
+  main { flex: 1; display: flex; gap: 16px; padding: 16px 20px; }
+  aside { flex: 0 0 140px; background: #eef; padding: 10px; }
+  article { flex: 1; }
+  h2 { font-size: 1.05em; margin: 14px 0 6px; }
+  .cards { display: flex; flex-wrap: wrap; gap: 10px; }
+  .card { flex: 1 1 130px; display: flex; flex-direction: column; background: #fdebd0;
+          padding: 8px; }
+  .card button { margin-top: auto; }
+  .spread { display: flex; justify-content: space-between; background: #eee; }
+  .spread div, .center div { background: #aed6f1; padding: 4px 12px; }
+  .center { display: flex; justify-content: center; align-items: center; height: 60px;
+            background: #eee; }
+  .reverse { display: flex; flex-direction: row-reverse; gap: 6px; }
+  .reverse span { background: #d5f5e3; padding: 4px 10px; }
+  footer { padding: 10px 20px; background: #eee; text-align: center; }
+</style>
+<header>
+  <span class="brand">Oxide</span><a href="index.html">Docs</a><a href="second.html">Blog</a>
+  <a class="end" href="#foot">Sign in</a>
+</header>
+<main>
+  <aside>A fixed-width sidebar that stretches to the height of the content.</aside>
+  <article>
+    <h2>Wrapping cards with buttons pushed to the bottom</h2>
+    <div class="cards">
+      <div class="card"><b>One</b><p>Short text.</p><button>Open</button></div>
+      <div class="card"><b>Two</b><p>A much longer description that needs several lines to show.</p><button>Open</button></div>
+      <div class="card"><b>Three</b><p>Medium length text here.</p><button>Open</button></div>
+    </div>
+    <h2>space-between</h2>
+    <div class="spread"><div>left</div><div>middle</div><div>right</div></div>
+    <h2>centered both ways</h2>
+    <div class="center"><div>in the middle</div></div>
+    <h2>row-reverse</h2>
+    <div class="reverse"><span>first</span><span>second</span><span>third</span></div>
+  </article>
+</main>
+<footer id="foot">A footer held at the bottom of a short page.</footer>

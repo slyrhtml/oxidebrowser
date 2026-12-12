@@ -11,7 +11,98 @@ pub enum Display {
     Inline,
     /// Placed in a line like a word, laid out inside like a block.
     InlineBlock,
+    Flex,
+    /// A flex container placed in a line.
+    InlineFlex,
     ListItem,
+}
+
+impl Display {
+    /// Whether the box is placed in a line but laid out inside as a unit.
+    pub fn is_atomic(self) -> bool {
+        matches!(self, Self::InlineBlock | Self::InlineFlex)
+    }
+
+    pub fn is_flex(self) -> bool {
+        matches!(self, Self::Flex | Self::InlineFlex)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlexDirection {
+    Row,
+    RowReverse,
+    Column,
+    ColumnReverse,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlexWrap {
+    NoWrap,
+    Wrap,
+    WrapReverse,
+}
+
+/// How items or lines share space: `justify-content` and `align-content`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Distribution {
+    /// `normal` and `stretch`.
+    Normal,
+    Start,
+    End,
+    Center,
+    SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
+}
+
+/// Where an item sits across its line: `align-items` and `align-self`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Align {
+    /// Also `normal`.
+    Stretch,
+    /// Also `baseline`, which is not computed.
+    Start,
+    End,
+    Center,
+}
+
+/// The properties of a flex container and of the items in one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlexStyle {
+    pub direction: FlexDirection,
+    pub wrap: FlexWrap,
+    pub justify_content: Distribution,
+    pub align_content: Distribution,
+    pub align_items: Align,
+    /// `None` is `auto`.
+    pub align_self: Option<Align>,
+    pub grow: f32,
+    pub shrink: f32,
+    /// `None` is `auto`.
+    pub basis: Option<Length>,
+    pub order: i32,
+    pub row_gap: Length,
+    pub column_gap: Length,
+}
+
+impl Default for FlexStyle {
+    fn default() -> Self {
+        Self {
+            direction: FlexDirection::Row,
+            wrap: FlexWrap::NoWrap,
+            justify_content: Distribution::Normal,
+            align_content: Distribution::Normal,
+            align_items: Align::Stretch,
+            align_self: None,
+            grow: 0.0,
+            shrink: 1.0,
+            basis: None,
+            order: 0,
+            row_gap: Length::ZERO,
+            column_gap: Length::ZERO,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,6 +293,7 @@ pub struct ComputedStyle {
     pub overflow_y: Overflow,
     pub float: Float,
     pub clear: Clear,
+    pub flex: FlexStyle,
     /// True when `opacity` is zero. Partial opacity is not supported.
     pub transparent: bool,
 }
@@ -242,6 +334,7 @@ impl ComputedStyle {
             overflow_y: Overflow::Visible,
             float: Float::None,
             clear: Clear::None,
+            flex: FlexStyle::default(),
             transparent: false,
         }
     }
@@ -266,6 +359,15 @@ impl ComputedStyle {
         }
     }
 
+    /// Makes an inline-level box block level.
+    pub fn blockify(&mut self) {
+        self.display = match self.display {
+            Display::Inline | Display::InlineBlock => Display::Block,
+            Display::InlineFlex => Display::Flex,
+            other => other,
+        };
+    }
+
     pub fn line_height_px(&self) -> f32 {
         match self.line_height {
             LineHeight::Normal => self.font_size * 1.2,
@@ -285,7 +387,8 @@ impl ComputedStyle {
         self.out_of_flow()
             || self.clips()
             || self.float != Float::None
-            || self.display == Display::InlineBlock
+            || self.display.is_atomic()
+            || self.display.is_flex()
     }
 
     /// Whether content outside the box is cut off.
