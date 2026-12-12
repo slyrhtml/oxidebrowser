@@ -1,0 +1,13 @@
+#!/bin/sh
+# Rejects co-authors, trailers and tool attribution. See AGENTS.md.
+msg_file="$1"
+
+if grep -v '^#' "$msg_file" | grep -qiE '^[[:space:]]*(co-?authored[- ]by|signed-off-by)[[:space:]]*:|generated with|🤖'; then
+    echo "commit-msg: co-author or attribution lines are not allowed (see AGENTS.md)" >&2
+    exit 1
+fi
+
+if [ -n "$(git interpret-trailers --parse "$msg_file")" ]; then
+    echo "commit-msg: commit trailers are not allowed (see AGENTS.md)" >&2
+    exit 1
+fi

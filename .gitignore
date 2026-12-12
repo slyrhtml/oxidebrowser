@@ -1,0 +1,6 @@
+/target
+.DS_Store
+*.swp
+.env
+.env.*
+/.claude/settings.local.json
