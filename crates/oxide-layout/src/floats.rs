@@ -245,6 +245,19 @@ impl<'t> Context<'_, 't> {
         containing: Containing,
     ) -> BoxFragment {
         let loose = self.loose(node, containing);
+        self.place_float(loose, node, left, y, containing)
+    }
+
+    /// Places a float already laid out. Laying a box out twice to place it once
+    /// would double the work at every level of nesting.
+    pub(crate) fn place_float(
+        &mut self,
+        loose: Loose,
+        node: &'t LayoutBox,
+        left: f32,
+        y: f32,
+        containing: Containing,
+    ) -> BoxFragment {
         let size = loose.outer();
         let at = match self.floats.last_mut() {
             Some(floats) => {

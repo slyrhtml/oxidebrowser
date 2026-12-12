@@ -15,7 +15,7 @@ never reach privileged browser capabilities.
 - Cookie handling with partitioning
 - Process isolation and per-platform sandboxing
 - Secure credential storage and signed updates
-- Independent security testing and fuzzing of parsers
+- Independent security testing and coverage-guided fuzzing of parsers
 
 ## In place today
 
@@ -36,7 +36,14 @@ never reach privileged browser capabilities.
 - A panic while loading or laying out a page is caught and reported. A panic
   during drawing still ends the browser.
 
-The parsers have not been fuzzed.
+`cargo test` throws damaged and random pages, stylesheets, bytes and images at
+the engine (`tests/fuzz`). This is random mutation, not coverage-guided fuzzing,
+so passing it says little about what a determined attacker could find. To run
+longer:
+
+```sh
+OXIDE_FUZZ_ITERATIONS=5000 cargo test --release -p oxide-fuzz
+```
 
 ## Reporting a vulnerability
 

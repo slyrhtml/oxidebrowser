@@ -1,0 +1,18 @@
+[package]
+name = "oxide-fuzz"
+description = "Random input thrown at the engine, as tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+oxide-css.workspace = true
+oxide-engine.workspace = true
+oxide-html.workspace = true
+
+[lints]
+workspace = true

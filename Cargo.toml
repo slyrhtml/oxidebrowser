@@ -11,6 +11,7 @@ members = [
     "crates/oxide-network",
     "crates/oxide-paint",
     "crates/oxide-style",
+    "tests/fuzz",
     "tests/policy",
 ]
 

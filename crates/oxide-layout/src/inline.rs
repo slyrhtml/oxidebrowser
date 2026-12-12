@@ -351,7 +351,8 @@ pub(crate) fn layout<'t>(
             InlineItem::Float(_) if context.measuring => {}
             InlineItem::Float(node) => {
                 let pending: f32 = lines.word.iter().map(|p| p.width).sum();
-                let size = context.loose(node, containing).outer();
+                let loose = context.loose(node, containing);
+                let size = loose.outer();
                 // It goes beside this line if it fits, and below if not.
                 let fits = lines.current.is_empty()
                     || lines.used + pending + size.0 <= lines.room(context).1;
@@ -361,7 +362,7 @@ pub(crate) fn layout<'t>(
                     lines.y + strut.line_height_px()
                 };
                 debug_assert!(node.style.float != Float::None);
-                floats.push(context.float(node, lines.x, top, containing));
+                floats.push(context.place_float(loose, node, lines.x, top, containing));
             }
             InlineItem::Atomic(node, span) => {
                 lines.end_word(context);
