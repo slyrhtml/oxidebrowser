@@ -619,3 +619,39 @@ fn supports_asks_what_is_understood() {
         assert!(!applies(no), "{no}");
     }
 }
+
+#[test]
+fn logical_properties_name_the_physical_sides() {
+    let px = Length::Px;
+    let style = style_of(
+        "p { margin-inline: 1px 2px; margin-block-end: 3px; padding-block: 4px;
+             inline-size: 50px; max-block-size: 60px; inset-inline-start: 7px;
+             border-inline-start: 2px solid red; border-block-width: 5px;
+             border-block-style: solid }",
+        "<p id=t>x</p>",
+    );
+    assert_eq!(
+        (style.margin.left, style.margin.right, style.margin.bottom),
+        (Some(px(1.0)), Some(px(2.0)), Some(px(3.0)))
+    );
+    assert_eq!(
+        (style.padding.top, style.padding.bottom),
+        (px(4.0), px(4.0))
+    );
+    assert_eq!(
+        (style.width, style.max_height),
+        (Some(px(50.0)), Some(px(60.0)))
+    );
+    assert_eq!(style.offsets.left, Some(px(7.0)));
+    let width = style.border_width();
+    assert_eq!((width.left, width.top, width.bottom), (2.0, 5.0, 5.0));
+    // The later of a logical and a physical declaration wins.
+    let style = style_of(
+        "p { margin-left: 1px; margin-inline-start: 2px; margin-inline-end: 3px; margin-right: 4px }",
+        "<p id=t>x</p>",
+    );
+    assert_eq!(
+        (style.margin.left, style.margin.right),
+        (Some(px(2.0)), Some(px(4.0)))
+    );
+}

@@ -5,6 +5,7 @@ use oxide_css::Token;
 
 use std::sync::Arc;
 
+use crate::logical;
 use crate::svg;
 use crate::transform::Transform;
 use crate::{
@@ -63,7 +64,22 @@ fn border_parts(parts: &[&[Token]]) -> [Vec<Token>; 3] {
 
 /// Turns a declaration into `(longhand, value)` pairs. Longhands pass through.
 pub(crate) fn expand(name: &str, value: &[Token]) -> Vec<(String, Vec<Token>)> {
+    if let Some(physical) = logical::one(name) {
+        return expand(&physical, value);
+    }
     let parts = components(value);
+    if let Some((names, each)) = logical::pair(name) {
+        let values = match parts[..] {
+            [start, end] if each => [start, end],
+            _ if !each || parts.len() == 1 => [value, value],
+            _ => return Vec::new(),
+        };
+        return names
+            .iter()
+            .zip(values)
+            .flat_map(|(name, value)| expand(name, value))
+            .collect();
+    }
     let one = |name: &str, value: &[Token]| (name.to_owned(), value.to_vec());
     // CSS-wide keywords apply to every longhand.
     let global = matches!(

@@ -8,6 +8,7 @@ mod generated;
 mod gradient;
 mod grid;
 mod layers;
+mod logical;
 mod matching;
 mod properties;
 mod svg;
