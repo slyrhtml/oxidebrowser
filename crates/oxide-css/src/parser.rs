@@ -75,7 +75,7 @@ pub fn parse_declarations(source: &str) -> Vec<Declaration> {
 
 /// Length of the item starting at `tokens[0]`: a single token, or a whole
 /// bracketed block.
-fn block_len(tokens: &[Token]) -> usize {
+pub(crate) fn block_len(tokens: &[Token]) -> usize {
     let mut depth = 0usize;
     for (i, token) in tokens.iter().enumerate() {
         match token {

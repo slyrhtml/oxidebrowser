@@ -4,6 +4,7 @@
 //! Skipped entirely: `@import`, `@supports`, `@font-face`, `@keyframes`, other
 //! at-rules except `@media`, and nested style rules.
 
+mod condition;
 mod media;
 mod parser;
 mod selector;

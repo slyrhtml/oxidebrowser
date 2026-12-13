@@ -1,6 +1,7 @@
 //! Media queries: media types and the common size and preference features.
 
 use crate::{
+    condition::{self, Condition},
     selector::{split_commas, trim},
     tokenizer::Token,
 };
@@ -34,21 +35,46 @@ pub struct MediaList(Vec<Query>);
 #[derive(Debug, Clone, PartialEq)]
 struct Query {
     negated: bool,
-    /// False if the media type or a feature is not one this screen can have.
+    /// False if the media type is not one this screen is.
     screen: bool,
-    features: Vec<Feature>,
+    condition: Option<Condition<Feature>>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Feature {
-    MinWidth(f32),
-    MaxWidth(f32),
-    MinHeight(f32),
-    MaxHeight(f32),
+    /// The viewport's width, or its height, against a length.
+    Size {
+        height: bool,
+        compare: Compare,
+        length: f32,
+    },
     Portrait(bool),
     Dark(bool),
     ReducedMotion(bool),
-    Unknown,
+    /// Something that never changes for this browser.
+    Fixed(bool),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Compare {
+    Less,
+    AtMost,
+    Equal,
+    AtLeast,
+    More,
+}
+
+impl Compare {
+    /// The same comparison with its sides swapped.
+    fn flipped(self) -> Self {
+        match self {
+            Compare::Less => Compare::More,
+            Compare::AtMost => Compare::AtLeast,
+            Compare::Equal => Compare::Equal,
+            Compare::AtLeast => Compare::AtMost,
+            Compare::More => Compare::Less,
+        }
+    }
 }
 
 impl MediaList {
@@ -67,82 +93,235 @@ impl MediaList {
 
 impl Query {
     fn matches(&self, context: &MediaContext) -> bool {
-        // An unrecognised feature makes the query false even when negated.
-        if self.features.contains(&Feature::Unknown) {
-            return false;
+        let answer = if !self.screen {
+            Some(false)
+        } else {
+            match &self.condition {
+                None => Some(true),
+                Some(condition) => condition.evaluate(&|f| f.holds(context)),
+            }
+        };
+        // What is not understood does not match, negated or not.
+        answer.is_some_and(|a| a != self.negated)
+    }
+}
+
+impl Feature {
+    fn holds(self, context: &MediaContext) -> bool {
+        match self {
+            Feature::Size {
+                height,
+                compare,
+                length,
+            } => {
+                let size = if height {
+                    context.height
+                } else {
+                    context.width
+                };
+                match compare {
+                    Compare::Less => size < length,
+                    Compare::AtMost => size <= length,
+                    Compare::Equal => size == length,
+                    Compare::AtLeast => size >= length,
+                    Compare::More => size > length,
+                }
+            }
+            Feature::Portrait(p) => (context.height >= context.width) == p,
+            Feature::Dark(d) => context.dark == d,
+            Feature::ReducedMotion(r) => context.reduced_motion == r,
+            Feature::Fixed(value) => value,
         }
-        let all = self.screen
-            && self.features.iter().all(|f| match *f {
-                Feature::MinWidth(w) => context.width >= w,
-                Feature::MaxWidth(w) => context.width <= w,
-                Feature::MinHeight(h) => context.height >= h,
-                Feature::MaxHeight(h) => context.height <= h,
-                Feature::Portrait(p) => (context.height >= context.width) == p,
-                Feature::Dark(d) => context.dark == d,
-                Feature::ReducedMotion(r) => context.reduced_motion == r,
-                Feature::Unknown => false,
-            });
-        all != self.negated
     }
 }
 
 fn query(tokens: &[Token]) -> Query {
-    let mut out = Query {
-        negated: false,
-        screen: true,
-        features: Vec::new(),
-    };
-    let mut rest = trim(tokens);
-    while let Some((token, tail)) = rest.split_first() {
-        rest = tail;
-        match token {
-            Token::Whitespace => {}
-            Token::Ident(word) => match word.to_ascii_lowercase().as_str() {
-                "not" => out.negated = true,
-                "only" | "and" | "screen" | "all" => {}
-                _ => out.screen = false,
-            },
-            Token::LeftParen => {
-                let end = rest
-                    .iter()
-                    .position(|t| *t == Token::RightParen)
-                    .unwrap_or(rest.len());
-                out.features.push(feature(&rest[..end]));
-                rest = &rest[(end + 1).min(rest.len())..];
-            }
-            _ => out.features.push(Feature::Unknown),
-        }
-    }
-    out
-}
-
-fn feature(tokens: &[Token]) -> Feature {
-    let tokens: Vec<&Token> = tokens.iter().filter(|t| **t != Token::Whitespace).collect();
-    let [Token::Ident(name), Token::Colon, value] = tokens.as_slice() else {
-        return Feature::Unknown;
-    };
-    let length = match value {
-        Token::Dimension(n, unit) if unit == "px" => Some(*n),
-        Token::Dimension(n, unit) if unit == "em" || unit == "rem" => Some(n * 16.0),
-        Token::Number(n) if *n == 0.0 => Some(0.0),
+    let word = |tokens: &[Token]| match tokens.first() {
+        Some(Token::Ident(w)) => Some(w.to_ascii_lowercase()),
         _ => None,
     };
+    let mut rest = trim(tokens);
+    let mut negated = false;
+    // `not` and `only` before a media type belong to the query. Before a
+    // bracket, `not` belongs to the condition.
+    if let Some(modifier @ ("not" | "only")) = word(rest).as_deref()
+        && word(trim(&rest[1..])).is_some()
+    {
+        negated = modifier == "not";
+        rest = trim(&rest[1..]);
+    }
+    let Some(media) = word(rest).filter(|w| w != "not") else {
+        return Query {
+            negated,
+            screen: true,
+            condition: Some(condition::parse(rest, &leaf)),
+        };
+    };
+    rest = trim(&rest[1..]);
+    let condition = (!rest.is_empty()).then(|| match word(rest).as_deref() {
+        Some("and") => condition::parse(&rest[1..], &leaf),
+        _ => Condition::Unknown,
+    });
+    Query {
+        negated,
+        screen: matches!(media.as_str(), "screen" | "all"),
+        condition,
+    }
+}
+
+/// A feature as it is written between brackets.
+fn leaf(function: Option<&str>, tokens: &[Token]) -> Condition<Feature> {
+    if function.is_some() {
+        return Condition::Unknown;
+    }
+    let tokens: Vec<Token> = tokens
+        .iter()
+        .filter(|t| **t != Token::Whitespace)
+        .cloned()
+        .collect();
+    match tokens.as_slice() {
+        [Token::Ident(name), Token::Colon, value @ ..] => named(&name.to_ascii_lowercase(), value),
+        // On its own, a feature asks whether there is any of it.
+        [Token::Ident(name)] => match name.to_ascii_lowercase().as_str() {
+            "width" | "height" | "hover" | "any-hover" | "pointer" | "any-pointer" | "color" => {
+                Condition::Test(Feature::Fixed(true))
+            }
+            _ => Condition::Unknown,
+        },
+        _ => range(&tokens),
+    }
+}
+
+fn named(name: &str, value: &[Token]) -> Condition<Feature> {
+    let size = |height, compare| {
+        length(value).map_or(Condition::Unknown, |length| {
+            Condition::Test(Feature::Size {
+                height,
+                compare,
+                length,
+            })
+        })
+    };
     let word = match value {
-        Token::Ident(w) => w.to_ascii_lowercase(),
+        [Token::Ident(w)] => w.to_ascii_lowercase(),
         _ => String::new(),
     };
-    match (name.to_ascii_lowercase().as_str(), length, word.as_str()) {
-        ("min-width", Some(n), _) => Feature::MinWidth(n),
-        ("max-width", Some(n), _) => Feature::MaxWidth(n),
-        ("min-height", Some(n), _) => Feature::MinHeight(n),
-        ("max-height", Some(n), _) => Feature::MaxHeight(n),
-        ("orientation", _, "portrait") => Feature::Portrait(true),
-        ("orientation", _, "landscape") => Feature::Portrait(false),
-        ("prefers-color-scheme", _, "dark") => Feature::Dark(true),
-        ("prefers-color-scheme", _, "light") => Feature::Dark(false),
-        ("prefers-reduced-motion", _, "reduce") => Feature::ReducedMotion(true),
-        ("prefers-reduced-motion", _, "no-preference") => Feature::ReducedMotion(false),
-        _ => Feature::Unknown,
+    let feature = match (name, word.as_str()) {
+        ("min-width", _) => return size(false, Compare::AtLeast),
+        ("max-width", _) => return size(false, Compare::AtMost),
+        ("width", _) => return size(false, Compare::Equal),
+        ("min-height", _) => return size(true, Compare::AtLeast),
+        ("max-height", _) => return size(true, Compare::AtMost),
+        ("height", _) => return size(true, Compare::Equal),
+        ("orientation", "portrait") => Feature::Portrait(true),
+        ("orientation", "landscape") => Feature::Portrait(false),
+        ("prefers-color-scheme", "dark") => Feature::Dark(true),
+        ("prefers-color-scheme", "light") => Feature::Dark(false),
+        ("prefers-reduced-motion", "reduce") => Feature::ReducedMotion(true),
+        ("prefers-reduced-motion", "no-preference") => Feature::ReducedMotion(false),
+        // A screen with a mouse, in its usual colors.
+        ("hover" | "any-hover", "hover") => Feature::Fixed(true),
+        ("hover" | "any-hover", "none") => Feature::Fixed(false),
+        ("pointer" | "any-pointer", "fine") => Feature::Fixed(true),
+        ("pointer" | "any-pointer", "coarse" | "none") => Feature::Fixed(false),
+        ("forced-colors", "none") => Feature::Fixed(true),
+        ("forced-colors", "active") => Feature::Fixed(false),
+        ("prefers-contrast" | "prefers-reduced-transparency", "no-preference") => {
+            Feature::Fixed(true)
+        }
+        ("prefers-contrast", "more" | "less" | "custom") => Feature::Fixed(false),
+        ("prefers-reduced-transparency", "reduce") => Feature::Fixed(false),
+        _ => return Condition::Unknown,
+    };
+    Condition::Test(feature)
+}
+
+/// `width >= 600px`, and `400px < width <= 700px`.
+fn range(tokens: &[Token]) -> Condition<Feature> {
+    let mut sides = vec![Vec::new()];
+    let mut compares = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        let Token::Delim(sign @ ('<' | '>' | '=')) = tokens[i] else {
+            if let Some(side) = sides.last_mut() {
+                side.push(tokens[i].clone());
+            }
+            i += 1;
+            continue;
+        };
+        let equals = sign != '=' && tokens.get(i + 1) == Some(&Token::Delim('='));
+        compares.push(match (sign, equals) {
+            ('<', false) => Compare::Less,
+            ('<', true) => Compare::AtMost,
+            ('>', false) => Compare::More,
+            ('>', true) => Compare::AtLeast,
+            _ => Compare::Equal,
+        });
+        sides.push(Vec::new());
+        i += if equals { 2 } else { 1 };
+    }
+    let axis = |side: &[Token]| match side {
+        [Token::Ident(name)] if name.eq_ignore_ascii_case("width") => Some(false),
+        [Token::Ident(name)] if name.eq_ignore_ascii_case("height") => Some(true),
+        _ => None,
+    };
+    let test = |height, compare, side: &[Token]| {
+        length(side).map_or(Condition::Unknown, |length| {
+            Condition::Test(Feature::Size {
+                height,
+                compare,
+                length,
+            })
+        })
+    };
+    match (sides.as_slice(), compares.as_slice()) {
+        ([left, right], &[compare]) => match (axis(left), axis(right)) {
+            (Some(height), None) => test(height, compare, right),
+            (None, Some(height)) => test(height, compare.flipped(), left),
+            _ => Condition::Unknown,
+        },
+        ([low, middle, high], &[first, second]) => match axis(middle) {
+            Some(height) => Condition::All(vec![
+                test(height, first.flipped(), low),
+                test(height, second, high),
+            ]),
+            None => Condition::Unknown,
+        },
+        _ => Condition::Unknown,
+    }
+}
+
+/// A length, or a `calc()` that adds and subtracts them.
+fn length(tokens: &[Token]) -> Option<f32> {
+    let pixels = |token: &Token| match token {
+        Token::Dimension(n, unit) if unit.eq_ignore_ascii_case("px") => Some(*n),
+        Token::Dimension(n, unit)
+            if unit.eq_ignore_ascii_case("em") || unit.eq_ignore_ascii_case("rem") =>
+        {
+            Some(n * 16.0)
+        }
+        _ => None,
+    };
+    match tokens {
+        [Token::Number(n)] if *n == 0.0 => Some(0.0),
+        [Token::Function(name), sum @ .., Token::RightParen]
+            if name.eq_ignore_ascii_case("calc") =>
+        {
+            let (mut total, mut sign) = (0.0, 1.0);
+            for token in sum {
+                match token {
+                    Token::Delim('+') => {}
+                    Token::Delim('-') => sign = -1.0,
+                    _ => {
+                        total += sign * pixels(token)?;
+                        sign = 1.0;
+                    }
+                }
+            }
+            Some(total)
+        }
+        [token] => pixels(token),
+        _ => None,
     }
 }
 
@@ -165,6 +344,16 @@ mod tests {
             "print, (max-width: 50em)",
             "not print",
             "(prefers-color-scheme: light)",
+            "(width >= 800px)",
+            "(width<=800px)",
+            "screen and (800px <= width)",
+            "(400px < width <= 50rem)",
+            "(width <= calc(50rem + .02px))",
+            "(min-width: 100px) and (max-width: 900px)",
+            "(max-width: 10px) or (min-width: 100px)",
+            "not (width < 800px)",
+            "((width > 1px) and (not (width > 800px)))",
+            "(hover: hover) and (pointer: fine)",
         ] {
             assert!(matches(yes), "{yes}");
         }
@@ -172,9 +361,15 @@ mod tests {
             "print",
             "(min-width: 900px)",
             "not screen",
-            "(hover: hover)",
+            "(width > 800px)",
+            "(width < calc(50rem - .02px))",
+            "(400px < width < 800px)",
             "not (hover: hover)",
-            "(width >= 1px)",
+            "(pointer: coarse)",
+            "(nonsense)",
+            "not (nonsense)",
+            "screen and (nonsense: 1)",
+            "(width > 1px) and (width > 1px) or (width > 1px)",
         ] {
             assert!(!matches(no), "{no}");
         }
