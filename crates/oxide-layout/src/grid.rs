@@ -42,6 +42,8 @@ struct Wants {
     /// The smallest and the natural size of its margin box.
     min: f32,
     max: f32,
+    /// What it holds an `auto` track open to when space is short.
+    least: f32,
 }
 
 struct Item<'t> {
@@ -294,7 +296,10 @@ fn size_tracks(
         match track.min {
             _ if !content_min(track) => {}
             Breadth::MaxContent => base[i] = base[i].max(want.max),
-            _ => base[i] = base[i].max(want.min),
+            Breadth::MinContent => base[i] = base[i].max(want.min),
+            // Without a space to fit, `auto` takes what the content needs.
+            _ if available.is_none() => base[i] = base[i].max(want.min),
+            _ => base[i] = base[i].max(want.least),
         }
         match track.max {
             Breadth::MinContent => liked[i] = liked[i].max(want.min),
@@ -317,7 +322,13 @@ fn size_tracks(
                 }
             }
         };
-        share(&mut base, want.min, &content_min);
+        let autos = tracks[range.clone()].iter().all(|t| t.min == Breadth::Auto);
+        let need = if autos && available.is_some() {
+            want.least
+        } else {
+            want.min
+        };
+        share(&mut base, need, &content_min);
         for i in range.clone() {
             liked[i] = liked[i].max(base[i]);
         }
@@ -460,6 +471,30 @@ fn sides(style: &ComputedStyle, width: f32) -> (f32, f32) {
         border.left + border.right + padding.left + padding.right,
         border.top + border.bottom + padding.top + padding.bottom,
     )
+}
+
+/// What an item holds an `auto` track open to, along one axis. It is what its
+/// content needs, unless it has a minimum of its own, or scrolls or clips:
+/// then what it holds need not fit.
+fn least(
+    style: &ComputedStyle,
+    (size, min_size): (Option<Length>, Option<Length>),
+    inside: f32,
+    around: f32,
+    content: f32,
+) -> f32 {
+    let floor = match (size, min_size) {
+        (Some(Length::Px(_)), _) => return content,
+        (_, Some(Length::Px(px))) => px,
+        _ if style.clips() => 0.0,
+        _ => return content,
+    };
+    let border_box = if style.border_box {
+        floor.max(inside)
+    } else {
+        floor + inside
+    };
+    (border_box + around).min(content)
 }
 
 /// Where a box of size `taken` goes in `room`, given its two margins.
@@ -636,16 +671,36 @@ impl<'t> Context<'_, 't> {
                     span: item.column,
                     min,
                     max,
+                    least: min,
                 }
             })
             .collect();
-        let narrow: Vec<Wants> = wants.iter().map(|w| Wants { max: w.min, ..*w }).collect();
-        let total = |wants: &[Wants]| {
-            let sizes = size_tracks(&plan.columns, wants, None, gap, false);
+        let total = |columns: &[Track], wants: &[Wants]| {
+            let sizes = size_tracks(columns, wants, None, gap, false);
             sizes.iter().sum::<f32>() + gap * sizes.len().saturating_sub(1) as f32
         };
-        let widest = total(&wants);
-        (total(&narrow).min(widest), widest)
+        let widest = total(&plan.columns, &wants);
+        // At its narrowest, a share of the free space is a share of nothing.
+        let rigid: Vec<Track> = plan
+            .columns
+            .iter()
+            .map(|&track| match track.max {
+                Breadth::Fr(_) => Track {
+                    max: Breadth::Length(Length::ZERO),
+                    ..track
+                },
+                _ => track,
+            })
+            .collect();
+        let narrow: Vec<Wants> = wants
+            .iter()
+            .filter(|w| {
+                let spanned = &plan.columns[w.span.start..w.span.start + w.span.len];
+                w.span.len == 1 || !spanned.iter().any(|t| matches!(t.max, Breadth::Fr(_)))
+            })
+            .map(|w| Wants { max: w.min, ..*w })
+            .collect();
+        (total(&rigid, &narrow).min(widest), widest)
     }
 
     /// Lays out the items of a grid. Returns them and the height of the
@@ -673,10 +728,15 @@ impl<'t> Context<'_, 't> {
             .iter()
             .map(|item| {
                 let (min, max) = self.outer_widths(item.node);
+                let own = &item.node.style;
+                let margin = margins(own, area.width);
+                let around = margin[1].unwrap_or(0.0) + margin[3].unwrap_or(0.0);
+                let (inside, _) = sides(own, area.width);
                 Wants {
                     span: item.column,
                     min,
                     max,
+                    least: least(own, (own.width, own.min_width), inside, around, min),
                 }
             })
             .collect();
@@ -729,10 +789,13 @@ impl<'t> Context<'_, 't> {
                 + margin[0].unwrap_or(0.0)
                 + margin[2].unwrap_or(0.0);
             sized.push((content, margin, justify));
+            let around = margin[0].unwrap_or(0.0) + margin[2].unwrap_or(0.0);
+            let (_, inside) = sides(own, width);
             tall.push(Wants {
                 span: item.row,
                 min: height,
                 max: height,
+                least: least(own, (own.height, own.min_height), inside, around, height),
             });
         }
 

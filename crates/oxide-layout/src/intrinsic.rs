@@ -160,6 +160,13 @@ impl<'t> Context<'_, 't> {
             Some(width) => (width, width),
             None => self.content_widths(node),
         };
+        // An image that scales down with its container needs no room at its
+        // narrowest, whatever width it was given.
+        if matches!(node.content, BoxContent::Replaced(_))
+            && style.max_width.is_some_and(Length::has_percent)
+        {
+            min = 0.0;
+        }
         if let Some(limit) = content(style.max_width) {
             (min, max) = (min.min(limit), max.min(limit));
         }

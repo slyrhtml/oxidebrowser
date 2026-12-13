@@ -712,3 +712,28 @@ fn grid_placement_stays_quick_when_a_page_fights_it() {
         }
     }
 }
+
+#[test]
+fn a_grid_column_does_not_grow_for_what_can_scroll_or_be_cut_off() {
+    let width = |child: &str| {
+        let result = run(
+            "body { width: 100px; margin: 0 } #g { display: grid }
+             .wide { width: 300px; height: 1px }",
+            &format!("<div id=g><div id=t>x</div>{child}</div>"),
+        );
+        rect(&result, "t").width
+    };
+    let wide = "<div class=wide></div>";
+    assert_eq!(width(&format!("<div>{wide}</div>")), 300.0);
+    for child in [
+        format!("<div style='overflow: auto'>{wide}</div>"),
+        format!("<div style='overflow: hidden'>{wide}</div>"),
+        format!("<div style='min-width: 0'>{wide}</div>"),
+        // An image that scales down needs no room of its own.
+        "<div><img src=x width=300 height=10 style='display: block; max-width: 100%'></div>".into(),
+        // A share of free space is nothing where there is none to share.
+        format!("<div style='display: grid; grid-template-columns: minmax(0, 1fr)'>{wide}</div>"),
+    ] {
+        assert_eq!(width(&child), 100.0, "{child}");
+    }
+}
