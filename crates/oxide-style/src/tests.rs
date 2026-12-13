@@ -552,3 +552,70 @@ fn a_box_scaled_to_nothing_is_hidden() {
     assert!(!hidden("transform: scale(0.5)"));
     assert!(!hidden("transform: scale(0); transform: none"));
 }
+
+#[test]
+fn layers_decide_before_specificity() {
+    let color = |css: &str| {
+        let style = style_of(css, "<p id=t>x</p>");
+        (style.color.r, style.color.g, style.color.b)
+    };
+    let (red, lime, blue) = ((255, 0, 0), (0, 255, 0), (0, 0, 255));
+    // What is in no layer beats what is in one.
+    assert_eq!(
+        color("p { color: red } @layer x { #t { color: blue } }"),
+        red
+    );
+    // A later layer beats an earlier one, however the order was set.
+    assert_eq!(
+        color("@layer x { #t { color: red } } @layer y { p { color: blue } }"),
+        blue
+    );
+    assert_eq!(
+        color("@layer y, x; @layer x { p { color: red } } @layer y { #t { color: blue } }"),
+        red
+    );
+    // A layer's own rules beat those of the layers inside it.
+    assert_eq!(
+        color("@layer x { @layer y { #t { color: red } } p { color: blue } }"),
+        blue
+    );
+    // For what is important it is all the other way round.
+    assert_eq!(
+        color(
+            "p { color: red !important }
+             @layer x { p { color: lime !important } }
+             @layer y { p { color: blue !important } }"
+        ),
+        lime
+    );
+}
+
+#[test]
+fn supports_asks_what_is_understood() {
+    let applies = |condition: &str| {
+        let css = format!("@supports {condition} {{ p {{ color: red }} }}");
+        style_of(&css, "<p id=t>x</p>").color.r == 255
+    };
+    for yes in [
+        "(display: flex)",
+        "(display: grid) and (color: red)",
+        "(anchor-name: --a) or (width: 10px)",
+        "not (anchor-name: --a)",
+        "(--anything: 1)",
+        "selector(a > b)",
+        "(width: var(--w))",
+        "(margin: 1px 2px)",
+    ] {
+        assert!(applies(yes), "{yes}");
+    }
+    for no in [
+        "(display: sideways)",
+        "(anchor-name: --a)",
+        "(width: wide)",
+        "selector(a:popover-open(x))",
+        "not (display: block)",
+        "nonsense",
+    ] {
+        assert!(!applies(no), "{no}");
+    }
+}

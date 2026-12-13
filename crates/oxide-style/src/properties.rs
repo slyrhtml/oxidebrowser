@@ -379,6 +379,30 @@ pub(crate) struct Context<'a> {
     pub viewport: (f32, f32),
 }
 
+/// Whether a declaration is one this engine acts on, as `@supports` asks.
+pub(crate) fn supports(name: &str, value: &[Token]) -> bool {
+    // What a variable holds is not known until it is used.
+    if name.starts_with("--") || crate::uses_var(value) {
+        return true;
+    }
+    let initial = ComputedStyle::initial();
+    let context = Context {
+        parent: &initial,
+        rem: initial.font_size,
+        viewport: (1024.0, 768.0),
+    };
+    let longhands = expand(name, value);
+    !longhands.is_empty()
+        && longhands.iter().all(|(name, value)| {
+            svg::is_svg(name)
+                || matches!(
+                    keyword(value).as_deref(),
+                    Some("inherit" | "initial" | "unset" | "revert")
+                )
+                || set(&mut initial.clone(), name, value, context).is_some()
+        })
+}
+
 /// Copies one property from another style, for `inherit` and `initial`.
 fn copy(name: &str, from: &ComputedStyle, to: &mut ComputedStyle) {
     macro_rules! sides {

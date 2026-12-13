@@ -1,14 +1,18 @@
 //! Rules and declarations.
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 
 use crate::{
+    condition::{self, Condition},
     media::MediaList,
-    selector::{Selector, trim},
+    selector::{Selector, split_commas, trim},
     tokenizer::{Token, tokenize},
 };
 
-/// Deepest `@media` nesting that is followed.
+/// Deepest nesting of `@media`, `@supports` and `@layer` that is followed.
 const MAX_NESTING: usize = 8;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -25,11 +29,31 @@ pub struct Rule {
     pub declarations: Vec<Declaration>,
     /// Enclosing `@media` conditions; all of them must match.
     pub media: Vec<Arc<MediaList>>,
+    /// Enclosing `@supports` conditions; all of them must hold.
+    pub supports: Vec<Arc<Condition<Support>>>,
+    /// The cascade layer the rule is in.
+    pub layer: Option<LayerName>,
+}
+
+/// A cascade layer's name, outermost part first.
+pub type LayerName = Arc<[Arc<str>]>;
+
+/// What one part of an `@supports` condition asks.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Support {
+    /// Whether a declaration is understood, which is for whoever computes
+    /// styles to say.
+    Declaration(Declaration),
+    /// Whether a selector is, which is known on parsing.
+    Selector(bool),
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Stylesheet {
     pub rules: Vec<Rule>,
+    /// The layers in the order the sheet first names them, which decides which
+    /// of them wins.
+    pub layers: Vec<LayerName>,
 }
 
 impl Stylesheet {
@@ -63,7 +87,7 @@ impl Stylesheet {
     /// Never fails: anything not understood is skipped.
     pub fn parse(source: &str) -> Self {
         let mut sheet = Self::default();
-        rules(&tokenize(source), &mut Vec::new(), &mut sheet);
+        rules(&tokenize(source), &mut Enclosing::default(), &mut sheet);
         sheet
     }
 }
@@ -94,7 +118,52 @@ pub(crate) fn block_len(tokens: &[Token]) -> usize {
     tokens.len()
 }
 
-fn rules(mut tokens: &[Token], media: &mut Vec<Arc<MediaList>>, out: &mut Stylesheet) {
+/// The at-rules around the rules being read.
+#[derive(Default)]
+struct Enclosing {
+    media: Vec<Arc<MediaList>>,
+    supports: Vec<Arc<Condition<Support>>>,
+    layer: Vec<Arc<str>>,
+    depth: usize,
+}
+
+/// A layer name as written, such as `base.reset`.
+fn layer_name(tokens: &[Token]) -> Option<Vec<Arc<str>>> {
+    let mut parts = Vec::new();
+    for (i, token) in trim(tokens).iter().enumerate() {
+        match token {
+            Token::Ident(word) if i % 2 == 0 => parts.push(word.as_str().into()),
+            Token::Delim('.') if i % 2 == 1 => {}
+            _ => return None,
+        }
+    }
+    (!parts.is_empty() && parts.len() <= MAX_NESTING).then_some(parts)
+}
+
+/// Notes a layer, and those around it, the first time each is named.
+fn declare(layer: &[Arc<str>], out: &mut Stylesheet) {
+    for end in 1..=layer.len() {
+        let name = &layer[..end];
+        if !out.layers.iter().any(|known| **known == *name) {
+            out.layers.push(name.into());
+        }
+    }
+}
+
+/// One test of an `@supports` condition.
+fn support(function: Option<&str>, tokens: &[Token]) -> Condition<Support> {
+    match function {
+        None => declaration(tokens).map_or(Condition::Unknown, |d| {
+            Condition::Test(Support::Declaration(d))
+        }),
+        Some(name) if name.eq_ignore_ascii_case("selector") => {
+            Condition::Test(Support::Selector(Selector::parse_list(tokens).is_some()))
+        }
+        Some(_) => Condition::Unknown,
+    }
+}
+
+fn rules(mut tokens: &[Token], inside: &mut Enclosing, out: &mut Stylesheet) {
     while let Some(first) = tokens.first() {
         if matches!(
             first,
@@ -120,6 +189,14 @@ fn rules(mut tokens: &[Token], media: &mut Vec<Arc<MediaList>>, out: &mut Styles
             return;
         }
         if tokens[end] == Token::Semicolon {
+            // `@layer a, b;` sets the order of layers before they are filled.
+            if at_rule.is_some_and(|name| name.eq_ignore_ascii_case("layer")) {
+                for part in split_commas(&tokens[1..end]) {
+                    if let Some(name) = layer_name(part) {
+                        declare(&[inside.layer.clone(), name].concat(), out);
+                    }
+                }
+            }
             tokens = &tokens[end + 1..];
             continue;
         }
@@ -127,11 +204,36 @@ fn rules(mut tokens: &[Token], media: &mut Vec<Arc<MediaList>>, out: &mut Styles
         let block = &tokens[end + 1..end + len];
         let block = block.strip_suffix(&[Token::RightBrace]).unwrap_or(block);
         let prelude = &tokens[..end];
-        match at_rule {
-            Some("media") if media.len() < MAX_NESTING => {
-                media.push(Arc::new(MediaList::parse(&prelude[1..])));
-                rules(block, media, out);
-                media.pop();
+        match at_rule.map(str::to_ascii_lowercase).as_deref() {
+            Some("media") if inside.depth < MAX_NESTING => {
+                inside.media.push(Arc::new(MediaList::parse(&prelude[1..])));
+                nested(block, inside, out);
+                inside.media.pop();
+            }
+            Some("supports") if inside.depth < MAX_NESTING => {
+                let condition = condition::parse(&prelude[1..], &support);
+                inside.supports.push(Arc::new(condition));
+                nested(block, inside, out);
+                inside.supports.pop();
+            }
+            Some("layer") if inside.depth < MAX_NESTING => {
+                let named = trim(&prelude[1..]);
+                let name = if named.is_empty() {
+                    // Each unnamed block is a layer of its own. The space
+                    // keeps it apart from anything a sheet could write.
+                    static NEXT: AtomicU64 = AtomicU64::new(0);
+                    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+                    Some(vec![format!(" {number}").into()])
+                } else {
+                    layer_name(named)
+                };
+                if let Some(name) = name {
+                    let outer = inside.layer.len();
+                    inside.layer.extend(name);
+                    declare(&inside.layer, out);
+                    nested(block, inside, out);
+                    inside.layer.truncate(outer);
+                }
             }
             Some(_) => {}
             None => {
@@ -141,7 +243,10 @@ fn rules(mut tokens: &[Token], media: &mut Vec<Arc<MediaList>>, out: &mut Styles
                         out.rules.push(Rule {
                             selectors,
                             declarations,
-                            media: media.clone(),
+                            media: inside.media.clone(),
+                            supports: inside.supports.clone(),
+                            layer: (!inside.layer.is_empty())
+                                .then(|| inside.layer.as_slice().into()),
                         });
                     }
                 }
@@ -149,6 +254,12 @@ fn rules(mut tokens: &[Token], media: &mut Vec<Arc<MediaList>>, out: &mut Styles
         }
         tokens = &tokens[end + len..];
     }
+}
+
+fn nested(block: &[Token], inside: &mut Enclosing, out: &mut Stylesheet) {
+    inside.depth += 1;
+    rules(block, inside, out);
+    inside.depth -= 1;
 }
 
 fn declarations(mut tokens: &[Token]) -> Vec<Declaration> {
@@ -256,5 +367,23 @@ mod tests {
         }
         Stylesheet::parse(&"@media screen {".repeat(10_000));
         Stylesheet::parse(&"a{b:(".repeat(10_000));
+    }
+
+    #[test]
+    fn layers_and_supports_are_kept_with_their_rules() {
+        let sheet = Stylesheet::parse(
+            "@layer reset, theme.dark;
+             @layer theme { a { top: 0 } @layer dark { b { top: 0 } } }
+             @supports (display: grid) and selector(a > b) { c { top: 0 } }
+             @layer { d { top: 0 } }",
+        );
+        let names: Vec<String> = sheet.layers.iter().map(|l| l.join(".")).collect();
+        assert_eq!(names[..3], ["reset", "theme", "theme.dark"]);
+        assert_eq!(names.len(), 4);
+        let layer = |i: usize| sheet.rules[i].layer.as_ref().map(|l| l.join("."));
+        assert_eq!(layer(0).as_deref(), Some("theme"));
+        assert_eq!(layer(1).as_deref(), Some("theme.dark"));
+        assert_eq!(layer(2), None);
+        assert_eq!(sheet.rules[2].supports.len(), 1);
     }
 }

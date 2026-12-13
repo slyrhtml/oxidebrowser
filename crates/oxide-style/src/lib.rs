@@ -7,6 +7,7 @@ mod computed;
 mod generated;
 mod gradient;
 mod grid;
+mod layers;
 mod matching;
 mod properties;
 mod svg;
@@ -18,7 +19,9 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-use oxide_css::{Declaration, MediaContext, Selector, Stylesheet, Token, parse_declarations};
+use oxide_css::{
+    Declaration, MediaContext, Rule, Selector, Stylesheet, Support, Token, parse_declarations,
+};
 use oxide_dom::{Document, NodeData, NodeId};
 
 pub use background::{Background, BackgroundImage, BackgroundLayer, BackgroundSize};
@@ -38,7 +41,8 @@ pub use svg::{LineCap, LineJoin, Paint, SvgStyle};
 pub use transform::{Step, Transform};
 pub use values::{Color, Length, Linear};
 
-use properties::{Context, apply, expand};
+use layers::{Layers, UNLAYERED};
+use properties::{Context, apply, expand, supports};
 
 static USER_AGENT: LazyLock<Stylesheet> =
     LazyLock::new(|| Stylesheet::parse(include_str!("ua.css")));
@@ -90,6 +94,8 @@ struct Candidate<'a> {
     selector: &'a Selector,
     declarations: &'a [Declaration],
     user_agent: bool,
+    /// The rank of the rule's cascade layer.
+    layer: u32,
     order: usize,
 }
 
@@ -107,11 +113,18 @@ struct RuleIndex<'a> {
 }
 
 impl<'a> RuleIndex<'a> {
-    fn add(&mut self, sheet: &'a Stylesheet, user_agent: bool, media: &MediaContext) {
+    fn add(
+        &mut self,
+        sheet: &'a Stylesheet,
+        user_agent: bool,
+        media: &MediaContext,
+        layers: &Layers,
+    ) {
         for rule in &sheet.rules {
-            if !rule.media.iter().all(|m| m.matches(media)) {
+            if !rule.media.iter().all(|m| m.matches(media)) || !supported(rule) {
                 continue;
             }
+            let layer = layers.rank(rule.layer.as_ref());
             for selector in &rule.selectors {
                 if selector.pseudo_element != self.part {
                     continue;
@@ -130,6 +143,7 @@ impl<'a> RuleIndex<'a> {
                     selector,
                     declarations: &rule.declarations,
                     user_agent,
+                    layer,
                     order: self.count,
                 });
                 self.count += 1;
@@ -153,15 +167,18 @@ impl<'a> RuleIndex<'a> {
             return Vec::new();
         };
         let none = (0, 0, 0);
-        let mut matched: Vec<(Level, oxide_css::Specificity, usize, &'b Declaration)> =
-            hints.iter().map(|d| (Level::Hint, none, 0, d)).collect();
+        type Ranked<'b> = (Level, u32, oxide_css::Specificity, usize, &'b Declaration);
+        let mut matched: Vec<Ranked<'b>> = hints
+            .iter()
+            .map(|d| (Level::Hint, UNLAYERED, none, 0, d))
+            .collect();
         matched.extend(inline.iter().map(|d| {
             let level = if d.important {
                 Level::InlineImportant
             } else {
                 Level::Inline
             };
-            (level, none, 0, d)
+            (level, UNLAYERED, none, 0, d)
         }));
         let candidates = element
             .id()
@@ -182,8 +199,15 @@ impl<'a> RuleIndex<'a> {
                     (false, false) => Level::Author,
                     (false, true) => Level::AuthorImportant,
                 };
+                // Layers rank the other way round for what is important.
+                let layer = if declaration.important {
+                    UNLAYERED - candidate.layer
+                } else {
+                    candidate.layer
+                };
                 matched.push((
                     level,
+                    layer,
                     candidate.selector.specificity,
                     candidate.order,
                     declaration,
@@ -191,9 +215,22 @@ impl<'a> RuleIndex<'a> {
             }
         }
         // Stable, so declarations within one rule keep their order.
-        matched.sort_by_key(|&(level, specificity, order, _)| (level, specificity, order));
-        matched.into_iter().map(|m| m.3).collect()
+        matched.sort_by_key(|&(level, layer, specificity, order, _)| {
+            (level, layer, specificity, order)
+        });
+        matched.into_iter().map(|m| m.4).collect()
     }
+}
+
+/// Whether every `@supports` around a rule holds.
+fn supported(rule: &Rule) -> bool {
+    let test = |asked: &Support| match asked {
+        Support::Declaration(d) => supports(&d.name, &d.value),
+        Support::Selector(parsed) => *parsed,
+    };
+    rule.supports
+        .iter()
+        .all(|condition| condition.evaluate(&test) == Some(true))
 }
 
 /// A length from an attribute, where a bare number means pixels.
@@ -421,17 +458,18 @@ pub fn style_document(doc: &Document, author: &[Stylesheet], media: &MediaContex
     let has_doctype = doc.children(doc.root()).iter().any(
         |&n| matches!(doc.data(n), NodeData::Doctype { name } if name.eq_ignore_ascii_case("html")),
     );
+    let layers = Layers::new(author);
     let indexed = |part| {
         let mut index = RuleIndex {
             part,
             ..RuleIndex::default()
         };
-        index.add(&USER_AGENT, true, media);
+        index.add(&USER_AGENT, true, media, &layers);
         if !has_doctype {
-            index.add(&QUIRKS, true, media);
+            index.add(&QUIRKS, true, media, &layers);
         }
         for sheet in author {
-            index.add(sheet, false, media);
+            index.add(sheet, false, media, &layers);
         }
         index
     };
