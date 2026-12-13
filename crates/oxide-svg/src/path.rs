@@ -344,7 +344,9 @@ pub(crate) fn rect(x: f32, y: f32, width: f32, height: f32, rx: f32, ry: f32) ->
 pub(crate) fn polygon(text: &str, closed: bool, most: usize) -> Vec<Segment> {
     let numbers = numbers(text);
     let mut out: Vec<Segment> = numbers
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .take(most)
         .enumerate()
         .map(|(i, pair)| {
