@@ -61,6 +61,7 @@ pub enum PseudoClass {
     Not(Arc<[Selector]>),
     /// `:is()`, `:where()`, and an `&` that could not be written out.
     Any(Arc<[Selector]>),
+    Has(Arc<[Relative]>),
     /// Valid, but never matches: interaction states, `:visited` and
     /// pseudo-elements other than `::before` and `::after` are not supported
     /// yet.
@@ -84,6 +85,14 @@ pub struct Compound {
     pub classes: Vec<String>,
     pub attributes: Vec<AttributeSelector>,
     pub pseudos: Vec<PseudoClass>,
+}
+
+/// One argument of `:has()`, such as `> img`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Relative {
+    /// How the outermost part of the selector sits to the element that has it.
+    pub combinator: Combinator,
+    pub selector: Selector,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -129,7 +138,7 @@ impl Selector {
         let tokens = &tokens[usize::from(leading.is_some())..];
         let mut nesting = Nesting {
             parent: Some(parent),
-            written: false,
+            ..Nesting::default()
         };
         let mut selector = Selector::parse(tokens, 0, &mut nesting)?;
         if leading.is_some() || !nesting.written {
@@ -184,12 +193,7 @@ impl Selector {
     fn levels(&self) -> usize {
         self.compounds()
             .flat_map(|c| &c.pseudos)
-            .filter_map(|p| match p {
-                PseudoClass::Any(list) | PseudoClass::Not(list) => {
-                    Some(1 + list.iter().map(Selector::levels).max().unwrap_or(0))
-                }
-                _ => None,
-            })
+            .filter_map(|p| p.arguments().map(|s| 1 + s.levels()).max())
             .max()
             .unwrap_or(0)
     }
@@ -266,6 +270,39 @@ struct Nesting<'a> {
     parent: Option<&'a Arc<[Selector]>>,
     /// Whether an `&` has been seen.
     written: bool,
+    /// Whether this is inside `:has()`, which may not hold another.
+    in_has: bool,
+}
+
+impl PseudoClass {
+    /// The selectors this one asks about.
+    fn arguments(&self) -> impl Iterator<Item = &Selector> {
+        let (plain, relative): (&[Selector], &[Relative]) = match self {
+            PseudoClass::Any(list) | PseudoClass::Not(list) => (list, &[]),
+            PseudoClass::Has(list) => (&[], list),
+            _ => (&[], &[]),
+        };
+        plain.iter().chain(relative.iter().map(|r| &r.selector))
+    }
+}
+
+fn has_has(selector: &Selector) -> bool {
+    selector
+        .compounds()
+        .flat_map(|c| &c.pseudos)
+        .any(|p| matches!(p, PseudoClass::Has(_)) || p.arguments().any(has_has))
+}
+
+fn relative(tokens: &[Token], depth: usize, nesting: &mut Nesting) -> Option<Relative> {
+    let tokens = trim(tokens);
+    let leading = tokens.first().and_then(combinator);
+    let tokens = &tokens[usize::from(leading.is_some())..];
+    let selector =
+        Selector::parse(tokens, depth, nesting).filter(|s| s.pseudo_element.is_none())?;
+    Some(Relative {
+        combinator: leading.unwrap_or(Combinator::Descendant),
+        selector,
+    })
 }
 
 fn combinator(token: &Token) -> Option<Combinator> {
@@ -291,22 +328,18 @@ fn add(to: &mut Specificity, more: Specificity) {
 /// Whether the selectors have at most `limit` parts between them. Stops
 /// counting as soon as they do not.
 fn fits(list: &[Selector], mut limit: usize) -> bool {
-    fn spend(list: &[Selector], left: &mut usize) -> bool {
-        list.iter().all(|selector| {
-            selector.compounds().all(|c| {
-                let own = 1 + c.ids.len() + c.classes.len() + c.attributes.len() + c.pseudos.len();
-                let Some(rest) = left.checked_sub(own) else {
-                    return false;
-                };
-                *left = rest;
-                c.pseudos.iter().all(|p| match p {
-                    PseudoClass::Any(list) | PseudoClass::Not(list) => spend(list, left),
-                    _ => true,
-                })
-            })
+    fn spend(selector: &Selector, left: &mut usize) -> bool {
+        selector.compounds().all(|c| {
+            let own = 1 + c.ids.len() + c.classes.len() + c.attributes.len() + c.pseudos.len();
+            let Some(rest) = left.checked_sub(own) else {
+                return false;
+            };
+            *left = rest;
+            let mut arguments = c.pseudos.iter().flat_map(PseudoClass::arguments);
+            arguments.all(|s| spend(s, left))
         })
     }
-    spend(list, &mut limit)
+    list.iter().all(|s| spend(s, &mut limit))
 }
 
 /// Replaces the `&` in a compound with the parts of the one selector it stands
@@ -410,6 +443,9 @@ fn compound(
                 *pos += 1;
                 nesting.written = true;
                 out.pseudos.push(match nesting.parent {
+                    Some(parent) if nesting.in_has && parent.iter().any(has_has) => {
+                        return None;
+                    }
                     Some(parent) => {
                         add(spec, highest(parent));
                         PseudoClass::Any(parent.clone())
@@ -549,6 +585,18 @@ fn pseudo(
                         PseudoClass::Any(list)
                     })
                 }
+                "has" if depth < MAX_NESTING && !nesting.in_has => {
+                    nesting.in_has = true;
+                    let list = split_commas(inner)
+                        .into_iter()
+                        .map(|part| relative(part, depth + 1, nesting))
+                        .collect::<Option<Vec<_>>>();
+                    nesting.in_has = false;
+                    let list: Arc<[Relative]> = list?.into();
+                    let best = list.iter().map(|r| r.selector.specificity).max();
+                    add(spec, best.unwrap_or_default());
+                    Some(PseudoClass::Has(list))
+                }
                 // There are no shadow trees to be the host of.
                 "host" | "host-context" => Some(PseudoClass::Never),
                 "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type" => {
@@ -656,7 +704,11 @@ mod tests {
             (1, 1, 2)
         );
         assert!(parse(":where(:not(ul > li), :has(a), b)").is_some());
-        assert!(parse("a:not(:has(b))").is_none());
+        assert!(parse("a:not(:has(b)):has(> c, + d e)").is_some());
+        assert_eq!(parse("a:has(.x, > #y)").unwrap()[0].specificity, (1, 0, 1));
+        for bad in ["a:has()", "a:has(>)", "a:has(:has(b))", "a:has(b::before)"] {
+            assert!(parse(bad).is_none(), "{bad}");
+        }
         // Design systems set their variables on `:root, :host`.
         assert!(parse(":root, :host, :host(.a) b").is_some());
         assert!(parse(&format!("{}a{}", ":is(".repeat(9999), ")".repeat(9999))).is_some());

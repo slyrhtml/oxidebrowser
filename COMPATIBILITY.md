@@ -35,10 +35,10 @@ Computing a property does not mean it is drawn yet; that depends on layout.
 
 - **Selectors:** type, universal, id, class, attribute (all operators), the four
   combinators, `:root`, `:link`, `:empty`, `:first/last/only-child`,
-  `:nth-*`, and `:not`, `:is` and `:where` with whole selectors inside, nested
-  up to three deep. Interaction states, `:visited`, `:host` and pseudo-elements
-  other than `::before` and `::after` parse but never match. `:has` is not
-  supported.
+  `:nth-*`, and `:not`, `:is`, `:where` and `:has` with whole selectors inside,
+  nested up to three deep. `:has` may not be put inside another. Interaction
+  states, `:visited`, `:host` and pseudo-elements other than `::before` and
+  `::after` parse but never match.
 - **Nesting:** style rules, `@media`, `@supports` and `@layer` nested in a style
   rule, with `&` or a leading combinator. Under a list of parents, `&` counts
   towards the three-deep limit above. A nested rule whose selector comes to more

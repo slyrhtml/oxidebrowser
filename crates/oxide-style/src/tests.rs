@@ -80,6 +80,73 @@ fn nested_rules() {
     );
 }
 
+/// The ids, in document order, of the elements a selector matches.
+fn matched(selector: &str) -> String {
+    let doc = oxide_html::parse(
+        "<body><div id=a><p id=b class=x>1</p><p id=c>2</p>\
+         <section id=d><span id=e class=y></span></section></div>\
+         <div id=f><p id=g>3</p></div><h1 id=h></h1>",
+    );
+    let sheet = Stylesheet::parse(&format!("{selector} {{ top: 0 }}"));
+    let [selector] = &sheet.rules[0].selectors[..] else {
+        panic!("one selector");
+    };
+    let matcher = matching::Matcher::new(&doc);
+    doc.descendants(doc.root())
+        .filter(|&node| matcher.matches(node, selector))
+        .filter_map(|node| doc.element(node)?.id())
+        .collect()
+}
+
+#[test]
+fn has_looks_down_and_along() {
+    for (selector, ids) in [
+        ("[id]:has(.x)", "a"),
+        ("[id]:has(> .y)", "d"),
+        ("[id]:has(.y)", "ad"),
+        ("[id]:has(+ p)", "b"),
+        ("[id]:has(+ div)", "a"),
+        ("[id]:has(~ section)", "bc"),
+        ("[id]:has(~ h1)", "af"),
+        ("[id]:has(> p + p)", "a"),
+        ("[id]:has(> .x ~ section > .y)", "a"),
+        ("[id]:has(> section .y)", "a"),
+        ("[id]:has(+ div p)", "a"),
+        ("[id]:has(.x + p)", "a"),
+        ("[id]:has(.y, > #g)", "adf"),
+        ("[id]:has(.x):has(.y)", "a"),
+        ("div:not(:has(.x))", "f"),
+        ("p:has(*)", ""),
+        // The whole argument is inside the element, save what `:is()` says.
+        ("[id]:has(div p)", ""),
+        ("[id]:has(:is(#a .y))", "ad"),
+        // And it can stand anywhere in a selector.
+        ("div:has(.x) > p", "bc"),
+        ("div:has(> p) ~ h1", "h"),
+    ] {
+        assert_eq!(matched(selector), ids, "{selector}");
+    }
+}
+
+#[test]
+fn has_takes_part_in_the_cascade() {
+    let body = "<div class=card><img><p id=t>x</p></div>";
+    let color = |css: &str| style_of(css, body).color;
+    assert_eq!(color(".card:has(> img) p { color: red }"), RED);
+    assert_eq!(color(".card:has(> video) p { color: red }"), Color::BLACK);
+    assert_eq!(color(":root:has(img) p { color: red }"), RED);
+    assert_eq!(color(".card { &:has(img) p { color: red } }"), RED);
+    // It counts as much as the most specific thing asked for.
+    assert_eq!(
+        color("div:has(img) p { color: red } .card p { color: blue }"),
+        BLUE
+    );
+    assert_eq!(
+        color("div:has(#no, img) p { color: red } .card.card p { color: blue }"),
+        RED
+    );
+}
+
 #[test]
 fn important_and_inline() {
     let body = "<p id=t style='color: green'>x</p>";

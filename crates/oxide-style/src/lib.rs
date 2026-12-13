@@ -44,6 +44,7 @@ pub use transform::{Step, Transform};
 pub use values::{Color, Length, Linear};
 
 use layers::{Layers, UNLAYERED};
+use matching::Matcher;
 use properties::{Context, apply, expand, supports};
 
 static USER_AGENT: LazyLock<Stylesheet> =
@@ -169,7 +170,7 @@ impl<'a> RuleIndex<'a> {
     /// `hints` come from presentational attributes and `inline` from `style`.
     fn cascade<'b>(
         &self,
-        doc: &Document,
+        matcher: &Matcher,
         node: NodeId,
         hints: &'b [Declaration],
         inline: &'b [Declaration],
@@ -177,7 +178,7 @@ impl<'a> RuleIndex<'a> {
     where
         'a: 'b,
     {
-        let Some(element) = doc.element(node) else {
+        let Some(element) = matcher.doc.element(node) else {
             return Vec::new();
         };
         let none = (0, 0, 0);
@@ -203,7 +204,7 @@ impl<'a> RuleIndex<'a> {
             .chain(Some(&self.other))
             .flatten();
         for candidate in candidates {
-            if !matches(doc, node, candidate.selector) {
+            if !matcher.matches(node, candidate.selector) {
                 continue;
             }
             for declaration in candidate.declarations {
@@ -519,6 +520,7 @@ pub fn style_document(doc: &Document, author: &[Stylesheet], media: &MediaContex
     let mut generated = HashMap::new();
     // Which elements are `<svg>` or inside one.
     let mut drawing = vec![false; doc.len()];
+    let matcher = Matcher::new(doc);
     // Document order visits parents before children.
     for node in doc.descendants(doc.root()) {
         let Some(element) = doc.element(node) else {
@@ -540,7 +542,7 @@ pub fn style_document(doc: &Document, author: &[Stylesheet], media: &MediaContex
             .attr("style")
             .map(parse_declarations)
             .unwrap_or_default();
-        let ordered = index.cascade(doc, node, &hints, &inline);
+        let ordered = index.cascade(&matcher, node, &hints, &inline);
 
         let context = Context {
             parent: &parent,
@@ -569,7 +571,7 @@ pub fn style_document(doc: &Document, author: &[Stylesheet], media: &MediaContex
             if index.count == 0 {
                 continue;
             }
-            let ordered = index.cascade(doc, node, &[], &[]);
+            let ordered = index.cascade(&matcher, node, &[], &[]);
             if !ordered.iter().any(|d| d.name == "content") {
                 continue;
             }

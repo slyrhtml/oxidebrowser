@@ -15,7 +15,7 @@ pub use condition::Condition;
 pub use media::{MediaContext, MediaList};
 pub use parser::{Declaration, LayerName, Rule, Stylesheet, Support, parse_declarations};
 pub use selector::{
-    AttributeMatch, AttributeSelector, Combinator, Compound, PseudoClass, PseudoElement, Selector,
-    Specificity,
+    AttributeMatch, AttributeSelector, Combinator, Compound, PseudoClass, PseudoElement, Relative,
+    Selector, Specificity,
 };
 pub use tokenizer::{Token, tokenize};
