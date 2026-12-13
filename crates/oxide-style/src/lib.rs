@@ -21,7 +21,8 @@ use std::{
 };
 
 use oxide_css::{
-    Declaration, MediaContext, Rule, Selector, Stylesheet, Support, Token, parse_declarations,
+    Declaration, MediaContext, PseudoClass, Rule, Selector, Stylesheet, Support, Token,
+    parse_declarations,
 };
 use oxide_dom::{Document, NodeData, NodeId};
 
@@ -130,7 +131,19 @@ impl<'a> RuleIndex<'a> {
                 if selector.pseudo_element != self.part {
                     continue;
                 }
-                let subject = &selector.subject;
+                // A rule whose subject is all in one `:is()` or `:where()` is
+                // filed by what that asks for.
+                let mut subject = &selector.subject;
+                if subject.ids.is_empty()
+                    && subject.classes.is_empty()
+                    && subject.tag.is_none()
+                    && let Some(only) = subject.pseudos.iter().find_map(|p| match p {
+                        PseudoClass::Any(list) if list.len() == 1 => Some(&list[0]),
+                        _ => None,
+                    })
+                {
+                    subject = &only.subject;
+                }
                 let list = if let Some(id) = subject.ids.first() {
                     self.by_id.entry(id).or_default()
                 } else if let Some(class) = subject.classes.first() {

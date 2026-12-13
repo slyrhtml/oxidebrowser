@@ -655,3 +655,29 @@ fn logical_properties_name_the_physical_sides() {
         (Some(px(2.0)), Some(px(4.0)))
     );
 }
+
+#[test]
+fn selector_lists_in_pseudo_classes_take_combinators() {
+    let red = |selector: &str| {
+        let css = format!("{selector} {{ color: red }}");
+        let body = "<div class=a><ul><li class=b><span id=t>x</span></li></ul></div>";
+        style_of(&css, body).color == RED
+    };
+    for yes in [
+        ":is(.a > ul) span",
+        ":where(.a ul, ol) :where(li > span)",
+        "span:not(.b span.c)",
+        "span:not(ol > li span)",
+        "li :is(span:not(:where(.a > span)))",
+    ] {
+        assert!(red(yes), "{yes}");
+    }
+    for no in [
+        ":is(.a > li) span",
+        "span:not(.a span)",
+        ":where(ol) span",
+        ":is() span",
+    ] {
+        assert!(!red(no), "{no}");
+    }
+}

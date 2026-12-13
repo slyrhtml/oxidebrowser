@@ -7,6 +7,9 @@ pub type Specificity = (u32, u32, u32);
 
 /// Longest selector accepted, in compound parts.
 const MAX_PARTS: usize = 32;
+/// Deepest `:is()`, `:where()` and `:not()` may nest. Each level can multiply
+/// the work of matching by the depth of the document.
+const MAX_NESTING: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Combinator {
@@ -47,9 +50,9 @@ pub enum PseudoClass {
         of_type: bool,
     },
     OnlyChild,
-    Not(Vec<Compound>),
+    Not(Vec<Selector>),
     /// `:is()` and `:where()`.
-    Any(Vec<Compound>),
+    Any(Vec<Selector>),
     /// Valid, but never matches: interaction states, `:visited` and
     /// pseudo-elements other than `::before` and `::after` are not supported
     /// yet.
@@ -92,15 +95,16 @@ impl Selector {
     pub fn parse_list(tokens: &[Token]) -> Option<Vec<Selector>> {
         split_commas(tokens)
             .into_iter()
-            .map(Selector::parse)
+            .map(|part| Selector::parse(part, 0))
             .collect()
     }
 
-    fn parse(tokens: &[Token]) -> Option<Selector> {
+    /// `depth` counts the pseudo-classes this selector is an argument of.
+    fn parse(tokens: &[Token], depth: usize) -> Option<Selector> {
         let tokens = trim(tokens);
         let mut pos = 0;
         let mut specificity = (0, 0, 0);
-        let mut parts = vec![compound(tokens, &mut pos, &mut specificity)?];
+        let mut parts = vec![compound(tokens, &mut pos, &mut specificity, depth)?];
         let mut combinators = Vec::new();
         while pos < tokens.len() {
             let mut combinator = None;
@@ -123,7 +127,7 @@ impl Selector {
                 pos += 1;
             }
             combinators.push(combinator?);
-            parts.push(compound(tokens, &mut pos, &mut specificity)?);
+            parts.push(compound(tokens, &mut pos, &mut specificity, depth)?);
             if parts.len() > MAX_PARTS {
                 return None;
             }
@@ -179,7 +183,12 @@ pub(crate) fn trim(mut tokens: &[Token]) -> &[Token] {
     tokens
 }
 
-fn compound(tokens: &[Token], pos: &mut usize, spec: &mut Specificity) -> Option<Compound> {
+fn compound(
+    tokens: &[Token],
+    pos: &mut usize,
+    spec: &mut Specificity,
+    depth: usize,
+) -> Option<Compound> {
     let mut out = Compound::default();
     let start = *pos;
     match tokens.get(*pos) {
@@ -217,7 +226,7 @@ fn compound(tokens: &[Token], pos: &mut usize, spec: &mut Specificity) -> Option
             }
             Some(Token::Colon) => {
                 *pos += 1;
-                out.pseudos.push(pseudo(tokens, pos, spec)?);
+                out.pseudos.push(pseudo(tokens, pos, spec, depth)?);
             }
             _ => break,
         }
@@ -255,7 +264,12 @@ fn attribute(tokens: &[Token]) -> Option<AttributeSelector> {
     Some(AttributeSelector { name, matcher })
 }
 
-fn pseudo(tokens: &[Token], pos: &mut usize, spec: &mut Specificity) -> Option<PseudoClass> {
+fn pseudo(
+    tokens: &[Token],
+    pos: &mut usize,
+    spec: &mut Specificity,
+    depth: usize,
+) -> Option<PseudoClass> {
     let element = tokens.get(*pos) == Some(&Token::Colon);
     if element {
         *pos += 1;
@@ -297,17 +311,20 @@ fn pseudo(tokens: &[Token], pos: &mut usize, spec: &mut Specificity) -> Option<P
                 "only-child" => PseudoClass::OnlyChild,
                 "visited" | "hover" | "active" | "focus" | "focus-visible" | "focus-within"
                 | "target" | "checked" | "disabled" | "enabled" | "indeterminate" | "invalid"
-                | "valid" | "required" | "placeholder-shown" => PseudoClass::Never,
+                | "valid" | "required" | "placeholder-shown" | "popover-open" | "modal"
+                | "open" | "fullscreen" | "autofill" | "-webkit-autofill" | "user-invalid"
+                | "user-valid" | "read-only" | "read-write" | "optional" | "default"
+                | "in-range" | "out-of-range" => PseudoClass::Never,
                 _ => return None,
             })
         }
         Token::Function(name) => {
-            let mut depth = 1usize;
+            let mut open = 1usize;
             let start = *pos;
-            while depth > 0 {
+            while open > 0 {
                 match tokens.get(*pos)? {
-                    Token::Function(_) | Token::LeftParen => depth += 1,
-                    Token::RightParen => depth -= 1,
+                    Token::Function(_) | Token::LeftParen => open += 1,
+                    Token::RightParen => open -= 1,
                     _ => {}
                 }
                 *pos += 1;
@@ -318,26 +335,20 @@ fn pseudo(tokens: &[Token], pos: &mut usize, spec: &mut Specificity) -> Option<P
                 return Some(PseudoClass::Never);
             }
             match name.as_str() {
-                "not" | "is" | "where" => {
-                    // Only simple arguments are supported, without combinators
-                    // or further nesting.
-                    if inner.iter().any(|t| matches!(t, Token::Function(_))) {
-                        return None;
-                    }
-                    let mut list = Vec::new();
-                    let mut best = (0, 0, 0);
-                    for part in split_commas(inner) {
-                        let part = trim(part);
-                        let mut at = 0;
-                        let mut inner_spec = (0, 0, 0);
-                        let parsed = compound(part, &mut at, &mut inner_spec)?;
-                        if at != part.len() {
-                            return None;
-                        }
-                        best = best.max(inner_spec);
-                        list.push(parsed);
-                    }
-                    if name != "where" {
+                "not" | "is" | "where" if depth < MAX_NESTING => {
+                    let parse = |part| {
+                        Selector::parse(part, depth + 1).filter(|s| s.pseudo_element.is_none())
+                    };
+                    let parts = split_commas(inner).into_iter();
+                    // `:is()` and `:where()` pass over what they do not
+                    // understand. `:not()` cannot.
+                    let list: Vec<Selector> = if name == "not" {
+                        parts.map(parse).collect::<Option<_>>()?
+                    } else {
+                        parts.filter_map(parse).collect()
+                    };
+                    let best = list.iter().map(|s| s.specificity).max();
+                    if let Some(best) = best.filter(|_| name != "where") {
                         spec.0 += best.0;
                         spec.1 += best.1;
                         spec.2 += best.2;
@@ -448,6 +459,13 @@ mod tests {
         assert_eq!(nth("li:nth-child(n-2)"), (1, -2));
         assert_eq!(parse("a:not(.x, #y)").unwrap()[0].specificity, (1, 0, 1));
         assert_eq!(parse("a:where(#y)").unwrap()[0].specificity, (0, 0, 1));
+        assert_eq!(
+            parse("a:is(.x > p, #y b:not(.z))").unwrap()[0].specificity,
+            (1, 1, 2)
+        );
+        assert!(parse(":where(:not(ul > li), :has(a), b)").is_some());
+        assert!(parse("a:not(:has(b))").is_none());
+        assert!(parse(&format!("{}a{}", ":is(".repeat(9999), ")".repeat(9999))).is_some());
         let part = |s: &str| parse(s).unwrap()[0].pseudo_element;
         assert_eq!(part("p::before"), Some(PseudoElement::Before));
         assert_eq!(part("p:after"), Some(PseudoElement::After));

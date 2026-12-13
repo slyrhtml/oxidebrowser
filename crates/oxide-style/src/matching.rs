@@ -150,8 +150,8 @@ fn pseudo(doc: &Document, node: NodeId, wanted: &PseudoClass) -> bool {
                 .count()
                 == 1
         }
-        PseudoClass::Not(list) => !list.iter().any(|c| compound(doc, node, c)),
-        PseudoClass::Any(list) => list.iter().any(|c| compound(doc, node, c)),
+        PseudoClass::Not(list) => !list.iter().any(|s| matches(doc, node, s)),
+        PseudoClass::Any(list) => list.iter().any(|s| matches(doc, node, s)),
         PseudoClass::Never | PseudoClass::Element(_) => false,
     }
 }
