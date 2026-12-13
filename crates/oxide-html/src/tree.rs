@@ -154,6 +154,16 @@ impl Builder {
         id
     }
 
+    /// Inside `<svg>`, `<path/>` is a whole element. Closes the one just made,
+    /// which is any with an index of `before` or more.
+    fn close_shape(&mut self, before: usize) {
+        let made = self.open.last().is_some_and(|id| id.index() >= before);
+        let drawing = self.open.iter().any(|&id| self.doc.tag(id) == Some("svg"));
+        if made && drawing {
+            self.open.pop();
+        }
+    }
+
     fn merge_attributes(&mut self, id: NodeId, attributes: Vec<Attribute>) {
         for a in attributes {
             if self
@@ -279,7 +289,17 @@ impl Builder {
                 }
                 self.text(&text);
             }
-            Token::Start { name, attributes } => self.start(name, attributes),
+            Token::Start {
+                name,
+                attributes,
+                self_closing,
+            } => {
+                let before = self.doc.len();
+                self.start(name, attributes);
+                if self_closing {
+                    self.close_shape(before);
+                }
+            }
             Token::End(name) => self.end(&name),
         }
     }
@@ -490,5 +510,19 @@ mod tests {
             .max()
             .unwrap();
         assert!(deepest <= MAX_DEPTH + 1, "{deepest}");
+    }
+
+    #[test]
+    fn self_closing_tags_count_only_inside_svg() {
+        let doc = parse("<div/><svg><path/><g><circle /></g></svg><p>x</p>");
+        let parent = |tag: &str| {
+            let node = doc.elements_by_tag(tag).next().unwrap();
+            doc.tag(doc.parent(node).unwrap()).unwrap().to_owned()
+        };
+        // The `div` stays open, as HTML says.
+        assert_eq!(parent("svg"), "div");
+        assert_eq!(parent("path"), "svg");
+        assert_eq!(parent("g"), "svg");
+        assert_eq!(parent("circle"), "g");
     }
 }

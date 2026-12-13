@@ -10,6 +10,8 @@ pub(crate) enum Token {
     Start {
         name: String,
         attributes: Vec<Attribute>,
+        /// The tag ended `/>`, which counts only inside `<svg>`.
+        self_closing: bool,
     },
     End(String),
     Text(String),
@@ -173,13 +175,17 @@ impl<'a> Tokenizer<'a> {
                 let skipped = self.skip_past('>');
                 return (!skipped.is_empty()).then(|| Token::Comment(skipped.to_owned()));
             }
-            let (name, _) = self.tag()?;
+            let (name, ..) = self.tag()?;
             return Some(Token::End(name));
         }
         self.pos += 1;
-        let (name, attributes) = self.tag()?;
+        let (name, attributes, self_closing) = self.tag()?;
         self.raw = raw_text(&name).map(|decode| (name.clone(), decode));
-        Some(Token::Start { name, attributes })
+        Some(Token::Start {
+            name,
+            attributes,
+            self_closing,
+        })
     }
 
     /// Consumes through the next `end`, returning what came before it.
@@ -191,15 +197,16 @@ impl<'a> Tokenizer<'a> {
 
     /// Reads a tag name and attributes through `>`. A tag cut off by the end of
     /// input is dropped.
-    fn tag(&mut self) -> Option<(String, Vec<Attribute>)> {
+    fn tag(&mut self) -> Option<(String, Vec<Attribute>, bool)> {
         let name = lower(self.eat_while(|c| !is_space(c) && c != '/' && c != '>'));
         let mut attributes: Vec<Attribute> = Vec::new();
         loop {
             self.skip_space();
             match self.peek()? {
                 '>' => {
+                    let self_closing = self.input[..self.pos].ends_with('/');
                     self.pos += 1;
-                    return Some((name, attributes));
+                    return Some((name, attributes, self_closing));
                 }
                 // Self-closing syntax has no effect on HTML elements.
                 '/' => self.pos += 1,
@@ -373,6 +380,7 @@ mod tests {
                     value: value.into(),
                 })
                 .collect(),
+            self_closing: false,
         }
     }
 
