@@ -277,7 +277,10 @@ impl<'a, 't> Context<'a, 't> {
             self.anchor(id, y);
         }
 
-        let establishes = is_root || style.position != Position::Static;
+        // A transformed box also holds the positioned boxes inside it, so that
+        // they move with it.
+        let establishes =
+            is_root || style.position != Position::Static || style.transform.is_some();
         if establishes {
             self.pending.push(Vec::new());
         }

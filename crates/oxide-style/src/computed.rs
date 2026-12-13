@@ -1,5 +1,6 @@
 //! The computed style of one element.
 
+use crate::transform::Transform;
 use std::sync::Arc;
 
 use crate::{
@@ -356,6 +357,8 @@ pub struct ComputedStyle {
     pub masked: bool,
     /// Set by `appearance: none`: the page draws the control's decorations.
     pub plain: bool,
+    /// `None` unless a transform property is set to something.
+    pub transform: Option<Arc<Transform>>,
     pub vertical_align: VerticalAlign,
     /// True when `opacity` is zero. Partial opacity is not supported.
     pub transparent: bool,
@@ -403,6 +406,7 @@ impl ComputedStyle {
             grid: None,
             masked: false,
             plain: false,
+            transform: None,
             vertical_align: VerticalAlign::Baseline,
             border_collapse: false,
             border_spacing: (0.0, 0.0),

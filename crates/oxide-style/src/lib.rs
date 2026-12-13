@@ -9,6 +9,7 @@ mod gradient;
 mod grid;
 mod matching;
 mod properties;
+mod transform;
 mod values;
 
 use std::{
@@ -32,6 +33,7 @@ pub use grid::{
 };
 pub use matching::matches;
 pub use oxide_css::PseudoElement;
+pub use transform::{Step, Transform};
 pub use values::{Color, Length, Linear};
 
 use properties::{Context, apply, expand};
@@ -375,6 +377,10 @@ fn compute(declarations: &[&Declaration], context: Context<'_>) -> ComputedStyle
     }
     for (name, value) in longhands.iter().filter(|(n, _)| !early(n)) {
         apply(&mut style, name, value, context);
+    }
+    // Scaled to nothing, a box cannot be seen or clicked.
+    if style.transform.as_ref().is_some_and(|t| t.collapses()) {
+        style.transparent = true;
     }
     // A box cannot be clipped on one axis and spill on the other.
     if style.clips() {

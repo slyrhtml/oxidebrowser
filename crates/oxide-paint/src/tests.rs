@@ -293,3 +293,15 @@ fn generated_boxes_paint_in_document_order_and_click_as_their_element() {
         doc.element_by_id("a")
     );
 }
+
+#[test]
+fn a_transformed_box_stacks_above_the_boxes_around_it() {
+    let (_, list) = run(
+        "#a { background: red; transform: translateY(5px) }
+         #a div { position: relative; z-index: 9; background: blue; height: 5px }
+         #b { background: green; position: relative; z-index: 1; height: 5px }",
+        "<div id=a><div></div>one</div><div id=b></div>",
+    );
+    // What is inside cannot rise past a box outside, however high its z-index.
+    assert_eq!(order(&list), ["red", "one", "blue", "green"]);
+}

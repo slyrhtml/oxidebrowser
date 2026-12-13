@@ -173,6 +173,12 @@ struct Painter<'a, 'b> {
 fn positioned(fragment: &BoxFragment) -> bool {
     // Sticky boxes are laid out as static, so they paint as static too.
     !matches!(fragment.style.position, Position::Static | Position::Sticky)
+        || fragment.style.transform.is_some()
+}
+
+/// Whether a box keeps what is inside it to itself when boxes are stacked.
+fn isolates(fragment: &BoxFragment) -> bool {
+    fragment.style.z_index.is_some() || fragment.style.transform.is_some()
 }
 
 /// Every box directly inside another, however it is held.
@@ -335,7 +341,7 @@ impl<'a> Painter<'a, '_> {
                     frame,
                 });
                 // A box with its own z-index keeps its descendants to itself.
-                if child.style.z_index.is_none() {
+                if !isolates(child) {
                     self.collect(child, frame, entries);
                 }
             } else {
@@ -382,7 +388,7 @@ impl<'a> Painter<'a, '_> {
     }
 
     fn positioned(&mut self, entry: &Entry<'_>) {
-        if entry.fragment.style.z_index.is_some() {
+        if isolates(entry.fragment) {
             self.stacking_context(entry.fragment, entry.frame);
         } else if !entry.fragment.style.transparent {
             self.background(entry.fragment, entry.frame);

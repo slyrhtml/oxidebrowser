@@ -20,6 +20,6 @@ Done: `overflow`, positioning, floats, `inline-block`, flexbox, tables, raster
 images, forms, layout on its own thread with styles reused when they cannot have
 changed, random-input tests of the parsers and layout, `calc()`, `min()`,
 `max()` and `clamp()`, grid, background images, linear and radial gradients,
-`::before` and `::after`, and `text-indent`.
+`::before` and `::after`, `text-indent`, and transforms that move or hide boxes.
 
-Not done: transforms, SVG, incremental layout and coverage-guided fuzzing.
+Not done: transforms that turn or resize, SVG, incremental layout and coverage-guided fuzzing.

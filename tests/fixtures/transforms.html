@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Transforms</title>
+<style>
+  body { font-family: sans-serif; margin: 24px; color: #222; overflow-x: hidden }
+  h2 { font-size: 16px; margin: 24px 0 8px }
+  .stage { position: relative; width: 420px; height: 140px; background: #eee }
+  .centred { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+             background: #36c; color: #fff; padding: 12px 20px }
+  .row div { display: inline-block; width: 90px; height: 40px; background: #9cf;
+             text-align: center; line-height: 40px }
+  .lifted { transform: translateY(-10px); background: #fc6 !important }
+  .drawer { position: fixed; top: 0; bottom: 0; right: 0; width: 240px; background: #333;
+            color: #fff; padding: 16px; transform: translateX(100%) }
+  .nothing { transform: scale(0); background: #c33; color: #fff }
+  .shifted { translate: 40px 0; background: #6a5; color: #fff; width: 200px; padding: 8px }
+</style>
+</head>
+<body>
+  <h2>Centred with translate(-50%, -50%)</h2>
+  <div class="stage"><div class="centred">In the middle</div></div>
+
+  <h2>Moved without moving its neighbours</h2>
+  <div class="row"><div>one</div> <div class="lifted">two</div> <div>three</div></div>
+
+  <h2>The translate property</h2>
+  <div class="shifted">40 pixels to the right</div>
+
+  <h2>Hidden</h2>
+  <p>Between these words <span class="nothing" style="display:inline-block">is nothing</span> to see.</p>
+  <div class="drawer">This drawer waits off the right edge and should not be seen.</div>
+</body>
+</html>

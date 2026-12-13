@@ -5,6 +5,7 @@ use oxide_css::Token;
 
 use std::sync::Arc;
 
+use crate::transform::Transform;
 use crate::{
     background::{self, Background},
     computed::*,
@@ -399,6 +400,16 @@ fn copy(name: &str, from: &ComputedStyle, to: &mut ComputedStyle) {
         "text-align" => to.text_align = from.text_align,
         "white-space" => to.white_space = from.white_space,
         "text-indent" => to.text_indent = from.text_indent,
+        "transform" | "-webkit-transform" | "translate" | "scale" => {
+            if to.transform.is_some() || from.transform.is_some() {
+                let mut transform = to.transform.as_deref().cloned().unwrap_or_default();
+                match &from.transform {
+                    Some(from) => transform.copy(name, from),
+                    None => transform.copy(name, &Transform::default()),
+                }
+                to.transform = (!transform.is_none()).then(|| Arc::new(transform));
+            }
+        }
         "appearance" | "-webkit-appearance" | "-moz-appearance" => to.plain = from.plain,
         "visibility" => to.visible = from.visible,
         "list-style-type" => to.list_style = from.list_style,
@@ -802,6 +813,12 @@ fn set(style: &mut ComputedStyle, name: &str, value: &[Token], context: Context<
         }
         "mask-image" => style.masked = word != Some("none"),
         "text-indent" => style.text_indent = length(single()?, units)?,
+        "transform" | "-webkit-transform" | "translate" | "scale" => {
+            // Worked on apart, so that a bad value changes nothing.
+            let mut transform = style.transform.as_deref().cloned().unwrap_or_default();
+            transform.set(name, value, units)?;
+            style.transform = (!transform.is_none()).then(|| Arc::new(transform));
+        }
         "appearance" | "-webkit-appearance" | "-moz-appearance" => {
             style.plain = word? == "none";
         }

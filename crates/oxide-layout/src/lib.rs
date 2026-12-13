@@ -140,6 +140,30 @@ impl BoxFragment {
         self.translate_content(dx, dy);
     }
 
+    /// Moves each box with a transform, taking its contents along. A transform
+    /// changes where a box shows, not where anything else goes, so this follows
+    /// layout.
+    fn transform(&mut self) {
+        match &mut self.content {
+            Content::Replaced => {}
+            Content::Boxes(children) => children.iter_mut().for_each(Self::transform),
+            Content::Lines(lines) => lines
+                .iter_mut()
+                .flat_map(|line| &mut line.boxes)
+                .for_each(Self::transform),
+        }
+        self.floats
+            .iter_mut()
+            .chain(&mut self.positioned)
+            .for_each(Self::transform);
+        if let Some(transform) = &self.style.transform {
+            let (dx, dy) = transform.offset(self.rect.width, self.rect.height);
+            if dx != 0.0 || dy != 0.0 {
+                self.translate(dx, dy);
+            }
+        }
+    }
+
     /// Moves what is in the box, leaving the box itself.
     fn translate_content(&mut self, dx: f32, dy: f32) {
         if let Some(marker) = &mut self.marker {
@@ -197,7 +221,9 @@ pub fn layout(
     let tree = boxes::build(doc, styles, images, forms);
     let root = tree.as_ref().map(|tree| {
         let viewport = (viewport.0.max(1.0), viewport.1.max(1.0));
-        block::Context::new(measurer, &mut anchors, viewport).root(tree)
+        let mut root = block::Context::new(measurer, &mut anchors, viewport).root(tree);
+        root.transform();
+        root
     });
     Layout { root, anchors }
 }

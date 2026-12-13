@@ -231,6 +231,31 @@ fn a_drop_down_is_as_wide_as_its_widest_choice() {
 }
 
 #[test]
+fn transforms_move_a_box_and_its_contents_without_moving_others() {
+    let result = run(
+        "div { height: 20px; width: 100px }
+         #a { transform: translate(50%, 5px) } #in { height: 10px }
+         #dialog { position: absolute; top: 150px; left: 200px; width: 40px;
+                   transform: translate(-50%, -50%) }
+         #holder { transform: translateX(7px) }
+         #corner { position: absolute; top: 0; left: 0; width: 5px }
+         span { display: inline-block; transform: translateY(3px) }",
+        "<div id=a><div id=in>x</div></div><div id=b></div><div id=dialog></div>\
+         <div id=holder><div id=corner></div></div><p><span id=s>y</span></p>",
+    );
+    let at = |id| (rect(&result, id).x, rect(&result, id).y);
+    assert_eq!(at("a"), (50.0, 5.0));
+    assert_eq!(at("in"), (50.0, 5.0));
+    assert_eq!(at("b"), (0.0, 20.0));
+    // The usual way to center a box.
+    assert_eq!(at("dialog"), (180.0, 140.0));
+    // Positioned boxes are placed against a transformed one and go with it.
+    assert_eq!(at("corner"), (7.0, 40.0));
+    let p = rect(&result, "s");
+    assert_eq!(p.y, 73.0);
+}
+
+#[test]
 fn mixed_content_gets_anonymous_boxes() {
     let result = run("", "<div id=outer>before<div id=inner>in</div>after</div>");
     assert_eq!(text(&result), ["before", "in", "after"]);

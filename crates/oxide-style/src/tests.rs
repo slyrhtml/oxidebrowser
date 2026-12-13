@@ -495,3 +495,60 @@ fn a_generated_box_inherits_from_its_element() {
     // The element itself is not touched by its pseudo-element's rule.
     assert_eq!(tree.get(node).unwrap().font_weight, 400);
 }
+
+/// Where the transform of `css` puts a 200 by 100 box.
+fn moved(css: &str) -> Option<(f32, f32)> {
+    let style = style_of(&format!("p {{ {css} }}"), "<p id=t>x</p>");
+    style.transform.map(|t| {
+        let (x, y) = t.offset(200.0, 100.0);
+        // Round away the error in turning.
+        ((x * 100.0).round() / 100.0, (y * 100.0).round() / 100.0)
+    })
+}
+
+#[test]
+fn transforms_move_boxes() {
+    for (css, expected) in [
+        ("transform: translate(10px, 20px)", (10.0, 20.0)),
+        ("transform: translate(-50%, -50%)", (-100.0, -50.0)),
+        (
+            "transform: translateX(calc(0px - 100% - 8px))",
+            (-208.0, 0.0),
+        ),
+        ("transform: translateY(50%) translateX(1px)", (1.0, 50.0)),
+        ("transform: translate3d(1px, 2px, 3px)", (1.0, 2.0)),
+        ("transform: matrix(1, 0, 0, 1, 5, 6)", (5.0, 6.0)),
+        // What comes after turning or scaling is turned or scaled.
+        ("transform: scale(2) translate(10px)", (20.0, 0.0)),
+        ("transform: rotate(90deg) translate(10px)", (0.0, 10.0)),
+        ("transform: translate(10px) scale(2)", (10.0, 0.0)),
+        ("translate: -50% 4px", (-100.0, 4.0)),
+        ("translate: 5px; transform: translateX(1px)", (6.0, 0.0)),
+        ("--x: 3px; transform: translate(var(--x))", (3.0, 0.0)),
+        // It is still transformed, though it does not move.
+        ("transform: skew(3deg) translateZ(0)", (0.0, 0.0)),
+    ] {
+        match moved(css) {
+            Some(at) => assert_eq!(at, expected, "{css}"),
+            // Nothing left that matters.
+            None => assert_eq!(expected, (0.0, 0.0), "{css}"),
+        }
+    }
+    // A value that cannot be read leaves the one before.
+    assert_eq!(
+        moved("transform: translate(1px); transform: wobble(2)"),
+        Some((1.0, 0.0))
+    );
+    assert_eq!(moved("transform: translate(1px); transform: none"), None);
+    assert_eq!(moved("color: red"), None);
+}
+
+#[test]
+fn a_box_scaled_to_nothing_is_hidden() {
+    let hidden = |css: &str| style_of(&format!("p {{ {css} }}"), "<p id=t>x</p>").transparent;
+    for css in ["transform: scale(0)", "transform: scaleX(0)", "scale: 0"] {
+        assert!(hidden(css), "{css}");
+    }
+    assert!(!hidden("transform: scale(0.5)"));
+    assert!(!hidden("transform: scale(0); transform: none"));
+}

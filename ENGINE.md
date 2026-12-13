@@ -49,6 +49,8 @@ document.
 - Scroll positions are not part of layout. The display list records clip, scroll
   and fixed regions, and positions are applied when drawing and hit testing.
 - An inline element containing a block is treated as a block.
+- Transforms are applied to the finished box tree, moving each transformed box
+  and what it holds. They change nothing about where other boxes go.
 - `::before` and `::after` boxes are styled along with their element and built
   with its children. They have no node in the document; layout and paint record
   which element made them, for document order and clicks.

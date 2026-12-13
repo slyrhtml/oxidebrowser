@@ -55,12 +55,18 @@ Computing a property does not mean it is drawn yet; that depends on layout.
   offsets and `inset`, `z-index`, overflow, float, clear and
   `display: inline-block`, and the flexbox properties including `gap` and
   `order`, `border-collapse`, `border-spacing` and, on cells, `vertical-align`.
+- **Transforms:** movement only: `translate()` and `matrix()` in `transform`,
+  and the `translate` property, with percentages of the box. A box scaled to
+  nothing is hidden. Turning, skewing and resizing are not drawn, and
+  `transform-origin` is ignored. A transformed box holds its absolutely
+  positioned descendants and stacks them with itself, but fixed descendants are
+  still placed against the window. Transforms on inline text do nothing.
 - **Units:** px, em, rem, ex, ch, %, viewport units, absolute units, and
   `calc()`, `min()`, `max()` and `clamp()` on lengths. A mix of percentages and
   pixels is kept for layout; combinations that do not reduce to one value with a
   floor and a ceiling are ignored, and table columns ignore mixed widths.
 - **Unsupported:** `vertical-align` outside table
-  cells, transforms, transitions, animations, `@import`, `@supports`, `@font-face`, `@keyframes`, CSS nesting.
+  cells, transitions, animations, `@import`, `@supports`, `@font-face`, `@keyframes`, CSS nesting.
 
 ## Layout and painting
 
