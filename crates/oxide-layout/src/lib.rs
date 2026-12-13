@@ -21,7 +21,7 @@ mod table;
 use std::{collections::HashMap, sync::Arc};
 
 use oxide_dom::{Document, NodeId, forms::FormState};
-use oxide_style::{Color, ComputedStyle, Decoration, FontFamily, StyleTree};
+use oxide_style::{Color, ComputedStyle, Decoration, FontFamily, PseudoElement, StyleTree};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Rect {
@@ -115,8 +115,10 @@ pub use control::Control;
 /// A laid-out box.
 #[derive(Debug)]
 pub struct BoxFragment {
-    /// `None` for anonymous boxes.
+    /// `None` for anonymous and generated boxes.
     pub node: Option<NodeId>,
+    /// For a `::before` or `::after` box, the element it belongs to.
+    pub generated: Option<(NodeId, PseudoElement)>,
     /// The border box.
     pub rect: Rect,
     pub style: Arc<ComputedStyle>,

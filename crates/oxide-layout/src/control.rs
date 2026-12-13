@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use oxide_dom::{
     Document, NodeId,
-    forms::{ControlKind, FormState, disabled, option_label},
+    forms::{ControlKind, FormState, disabled, option_label, options},
 };
 use oxide_style::{Color, ComputedStyle};
 
@@ -153,7 +153,19 @@ pub(crate) fn content(
             let label = forms
                 .selected(doc, node)
                 .map_or_else(String::new, |o| option_label(doc, o));
-            vec![or_blank(label)]
+            let mut items = vec![or_blank(label)];
+            // A drop-down is as wide as its widest choice. Measuring a few of
+            // the longest is enough to find it.
+            let mut choices: Vec<String> =
+                options(doc, node).map(|o| option_label(doc, o)).collect();
+            choices.sort_by_key(|c| std::cmp::Reverse(c.chars().count()));
+            items.extend(
+                choices
+                    .into_iter()
+                    .take(8)
+                    .map(|c| InlineItem::Room(c, span.clone())),
+            );
+            items
         }
         ControlKind::Unsupported => vec![text("Not supported".to_owned())],
         ControlKind::Checkbox | ControlKind::Radio | ControlKind::Hidden => Vec::new(),

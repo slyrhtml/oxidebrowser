@@ -152,6 +152,6 @@ fn pseudo(doc: &Document, node: NodeId, wanted: &PseudoClass) -> bool {
         }
         PseudoClass::Not(list) => !list.iter().any(|c| compound(doc, node, c)),
         PseudoClass::Any(list) => list.iter().any(|c| compound(doc, node, c)),
-        PseudoClass::Never => false,
+        PseudoClass::Never | PseudoClass::Element(_) => false,
     }
 }

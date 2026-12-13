@@ -4,6 +4,7 @@ mod background;
 mod calc;
 mod colors;
 mod computed;
+mod generated;
 mod gradient;
 mod grid;
 mod matching;
@@ -24,11 +25,13 @@ pub use computed::{
     Edges, FlexDirection, FlexStyle, FlexWrap, Float, FontFamily, LineHeight, ListStyle, Overflow,
     Position, TextAlign, TextTransform, VerticalAlign, WhiteSpace,
 };
+pub use generated::Generated;
 pub use gradient::{Direction, Extent, Gradient, GradientShape, Stop};
 pub use grid::{
     Area, AutoRepeat, Breadth, GridLine, GridStyle, MAX_TRACKS, RepeatKind, Template, Track,
 };
 pub use matching::matches;
+pub use oxide_css::PseudoElement;
 pub use values::{Color, Length, Linear};
 
 use properties::{Context, apply, expand};
@@ -52,12 +55,18 @@ const MAX_SUBSTITUTED: usize = 4096;
 /// Computed styles for every element attached to a document.
 pub struct StyleTree {
     styles: Vec<Option<Arc<ComputedStyle>>>,
+    generated: HashMap<(NodeId, PseudoElement), Generated>,
 }
 
 impl StyleTree {
     /// `None` for non-elements and elements inside `display: none`.
     pub fn get(&self, node: NodeId) -> Option<&Arc<ComputedStyle>> {
         self.styles.get(node.index())?.as_ref()
+    }
+
+    /// The box added before or after an element's content.
+    pub fn generated(&self, node: NodeId, which: PseudoElement) -> Option<&Generated> {
+        self.generated.get(&(node, which))
     }
 }
 
@@ -84,6 +93,8 @@ struct Candidate<'a> {
 /// element only tests rules that could match it.
 #[derive(Default)]
 struct RuleIndex<'a> {
+    /// Which part of an element the rules here style.
+    part: Option<PseudoElement>,
     by_id: HashMap<&'a str, Vec<Candidate<'a>>>,
     by_class: HashMap<&'a str, Vec<Candidate<'a>>>,
     by_tag: HashMap<&'a str, Vec<Candidate<'a>>>,
@@ -98,6 +109,9 @@ impl<'a> RuleIndex<'a> {
                 continue;
             }
             for selector in &rule.selectors {
+                if selector.pseudo_element != self.part {
+                    continue;
+                }
                 let subject = &selector.subject;
                 let list = if let Some(id) = subject.ids.first() {
                     self.by_id.entry(id).or_default()
@@ -383,21 +397,31 @@ fn compute(declarations: &[&Declaration], context: Context<'_>) -> ComputedStyle
 /// Computes the style of every rendered element. `author` sheets are in
 /// document order.
 pub fn style_document(doc: &Document, author: &[Stylesheet], media: &MediaContext) -> StyleTree {
-    let mut index = RuleIndex::default();
-    index.add(&USER_AGENT, true, media);
     let has_doctype = doc.children(doc.root()).iter().any(
         |&n| matches!(doc.data(n), NodeData::Doctype { name } if name.eq_ignore_ascii_case("html")),
     );
-    if !has_doctype {
-        index.add(&QUIRKS, true, media);
-    }
-    for sheet in author {
-        index.add(sheet, false, media);
-    }
+    let indexed = |part| {
+        let mut index = RuleIndex {
+            part,
+            ..RuleIndex::default()
+        };
+        index.add(&USER_AGENT, true, media);
+        if !has_doctype {
+            index.add(&QUIRKS, true, media);
+        }
+        for sheet in author {
+            index.add(sheet, false, media);
+        }
+        index
+    };
+    let index = indexed(None);
+    let pseudo =
+        [PseudoElement::Before, PseudoElement::After].map(|which| (which, indexed(Some(which))));
 
     let initial = ComputedStyle::initial();
     let mut rem = initial.font_size;
     let mut styles: Vec<Option<Arc<ComputedStyle>>> = vec![None; doc.len()];
+    let mut generated = HashMap::new();
     // Document order visits parents before children.
     for node in doc.descendants(doc.root()) {
         let Some(element) = doc.element(node) else {
@@ -428,11 +452,34 @@ pub fn style_document(doc: &Document, author: &[Stylesheet], media: &MediaContex
         if is_root {
             rem = style.font_size;
         }
-        if style.display != Display::None {
-            styles[node.index()] = Some(Arc::new(style));
+        if style.display == Display::None {
+            continue;
         }
+        let style = Arc::new(style);
+        for (which, index) in &pseudo {
+            if index.count == 0 {
+                continue;
+            }
+            let ordered = index.cascade(doc, node, &[], &[]);
+            if !ordered.iter().any(|d| d.name == "content") {
+                continue;
+            }
+            let context = Context {
+                parent: &style,
+                ..context
+            };
+            let own = compute(&ordered, context);
+            if own.display == Display::None {
+                continue;
+            }
+            if let Some(text) = generated::content(&ordered, element, &own.custom) {
+                let style = Arc::new(own);
+                generated.insert((node, *which), Generated { style, text });
+            }
+        }
+        styles[node.index()] = Some(style);
     }
-    StyleTree { styles }
+    StyleTree { styles, generated }
 }
 
 #[cfg(test)]

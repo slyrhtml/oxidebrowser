@@ -5,6 +5,7 @@
 //! its boxes, then its images, then its text. A new batch starts when the clip
 //! changes, or when something has to cover text or an image already in it.
 
+mod borders;
 mod images;
 mod quads;
 mod text;
@@ -121,12 +122,22 @@ impl<'a> Batcher<'a> {
 
     /// Adds a box given in document coordinates, already moved into place.
     fn quad(&mut self, clip: Rect, area: Rect, make: impl FnOnce([f32; 4], f32) -> Quad) {
+        self.many(clip, area, |pixels, scale| [make(pixels, scale)]);
+    }
+
+    /// Several quads that together stay within `area`.
+    fn many<Made: IntoIterator<Item = Quad>>(
+        &mut self,
+        clip: Rect,
+        area: Rect,
+        make: impl FnOnce([f32; 4], f32) -> Made,
+    ) {
         if intersect(area, clip).is_none() {
             return;
         }
         self.batch(clip, Some(area));
         self.quads
-            .push(make(self.view.to_pixels(area), self.view.scale));
+            .extend(make(self.view.to_pixels(area), self.view.scale));
         if let Some(batch) = self.batches.last_mut() {
             batch.quads.end = self.quads.len() as u32;
         }
@@ -421,6 +432,20 @@ fn border(
         let width = widths.top.max(widths.left);
         batcher.quad(clip, rect, |pixels, scale| {
             Quad::ring(pixels, colors.top, radius * scale, width * scale)
+        });
+        return;
+    }
+    if borders::needs_mitres(widths, colors) {
+        batcher.many(clip, rect, |pixels, scale| {
+            let scaled = oxide_style::Edges {
+                top: widths.top * scale,
+                right: widths.right * scale,
+                bottom: widths.bottom * scale,
+                left: widths.left * scale,
+            };
+            borders::strips(pixels, scaled, colors)
+                .into_iter()
+                .map(|(strip, color)| Quad::fill(strip, color, 0.0))
         });
         return;
     }

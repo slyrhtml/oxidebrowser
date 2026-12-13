@@ -562,6 +562,7 @@ fn part(
     );
     BoxFragment {
         node: node.and_then(|n| n.node),
+        generated: None,
         rect,
         style,
         marker: None,

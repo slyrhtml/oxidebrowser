@@ -35,7 +35,14 @@ Computing a property does not mean it is drawn yet; that depends on layout.
 - **Selectors:** type, universal, id, class, attribute (all operators), the four
   combinators, `:root`, `:link`, `:empty`, `:first/last/only-child`,
   `:nth-*`, `:not`, `:is`, `:where` (simple arguments only). Interaction states,
-  `:visited` and pseudo-elements parse but never match.
+  `:visited` and pseudo-elements other than `::before` and `::after` parse but
+  never match.
+- **Generated content:** `::before` and `::after` with `content` made of
+  strings, `attr()` and quote marks, and the quotes around `<q>`. Counters and
+  pictures in `content` are not supported, and such a rule adds nothing. Glyphs
+  from icon fonts are left out, since web fonts are not loaded. Images, form
+  controls other than `<button>` and `<br>` get no generated boxes. A generated
+  box is never laid out as a table or a flex container.
 - **Cascade:** origin, importance, specificity, order, `style` attribute,
   `inherit`, `initial`, `unset`, custom properties and `var()`. `revert` acts
   like `unset`.
@@ -43,7 +50,7 @@ Computing a property does not mean it is drawn yet; that depends on layout.
   motion. Other features and range syntax never match.
 - **Properties:** display, visibility, color, background color, font (size,
   weight, style, generic family), line-height, text alignment, decoration and
-  transform, white-space, list style, margin, padding, border, border-radius,
+  transform and indent, `appearance: none`, white-space, list style, margin, padding, border, border-radius,
   width, height, min/max width and height, box-sizing, `opacity: 0`, position,
   offsets and `inset`, `z-index`, overflow, float, clear and
   `display: inline-block`, and the flexbox properties including `gap` and
@@ -112,7 +119,9 @@ aspect ratio and size limits. They load after the page is shown, at most 200 per
 page and 256 MiB of pixels, and are scaled down past 4096 pixels. SVG, AVIF,
 `object-fit`, masks and `<picture>` sources are not
 supported; an image that cannot be shown shows its `alt` text. Rounded
-borders use one width and color. Dashed and dotted borders draw solid. There is
+borders use one width and color; square ones whose edges differ in color meet
+on a diagonal, so triangles made of borders draw. Dashed and dotted borders draw
+solid. There is
 no justification, bidirectional paragraph layout, or selection and copy.
 
 ## Forms

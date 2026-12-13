@@ -456,6 +456,7 @@ impl<'a, 't> Context<'a, 't> {
 
         BoxFragment {
             node: node.node,
+            generated: node.generated,
             rect,
             style: style.clone(),
             marker,

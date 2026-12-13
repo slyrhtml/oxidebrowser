@@ -191,6 +191,46 @@ fn text_indent_moves_only_the_first_line() {
 }
 
 #[test]
+fn generated_boxes_flow_with_the_content() {
+    let result = run(
+        "#a::before { content: '[' } #a::after { content: ']' }
+         span::after { content: '!'; padding-left: 5px }
+         #b::before { content: 'head'; display: block }",
+        "<div id=a>mid <span>dle</span></div><div id=b>body</div>",
+    );
+    assert_eq!(text(&result), ["[mid dle!]", "head", "body"]);
+}
+
+#[test]
+fn a_generated_box_can_clear_floats_and_be_positioned() {
+    let result = run(
+        "#f { float: left; width: 20px; height: 40px }
+         #clearfix::after { content: ''; display: table; clear: both }
+         #holder { position: relative; height: 30px }
+         #holder::after { content: ''; position: absolute; top: 4px; right: 8px;
+                          border-top: 5px solid black; border-left: 5px solid transparent;
+                          border-right: 5px solid transparent }",
+        "<div id=clearfix><div id=f></div></div><div id=holder></div>",
+    );
+    // Without the generated box the float would stick out of its parent.
+    assert_eq!(rect(&result, "clearfix").height, 40.0);
+    let holder = result.0.element_by_id("holder").unwrap();
+    let holder = find(result.1.root.as_ref().unwrap(), holder).unwrap();
+    let arrow = holder.positioned[0].rect;
+    assert_eq!((arrow.x, arrow.y), (382.0, 44.0));
+    assert_eq!((arrow.width, arrow.height), (10.0, 5.0));
+}
+
+#[test]
+fn a_drop_down_is_as_wide_as_its_widest_choice() {
+    let result = run(
+        "select { font-size: 10px; padding: 0; border: 0 }",
+        "<select id=s><option>ab</option><option>abcdefgh</option></select>",
+    );
+    assert_eq!(rect(&result, "s").width, 40.0);
+}
+
+#[test]
 fn mixed_content_gets_anonymous_boxes() {
     let result = run("", "<div id=outer>before<div id=inner>in</div>after</div>");
     assert_eq!(text(&result), ["before", "in", "after"]);

@@ -274,3 +274,22 @@ fn gradients_become_strips_of_color_laid_across_the_box() {
         ([50.0, 25.0], [0.02, 0.02], true)
     );
 }
+
+#[test]
+fn generated_boxes_paint_in_document_order_and_click_as_their_element() {
+    // The element is positioned too, and its ::after must end up over it and
+    // over what is inside it.
+    let (doc, list) = run(
+        "#a { position: relative; background: green; display: block; height: 20px }
+         #in { position: relative; background: red; height: 10px; width: 10px; display: block }
+         #a::after { content: ''; position: absolute; top: 0; left: 0; width: 30px;
+                     height: 20px; background: blue }",
+        "<a id=a href=x><span id=in></span></a>",
+    );
+    assert_eq!(order(&list), ["green", "red", "blue"]);
+    let placements = list.placements([0.0, 0.0], [400.0, 300.0], &ScrollOffsets::new());
+    assert_eq!(
+        list.target_at([25.0, 5.0], &placements),
+        doc.element_by_id("a")
+    );
+}

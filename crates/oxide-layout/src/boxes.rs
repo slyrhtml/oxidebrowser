@@ -7,13 +7,17 @@ use oxide_dom::{
     Document, Element, NodeData, NodeId,
     forms::{ControlKind, FormState, control_kind, labelled_control},
 };
-use oxide_style::{Color, ComputedStyle, Display, Float, Length, ListStyle, StyleTree};
+use oxide_style::{
+    Color, ComputedStyle, Display, Float, Generated, Length, ListStyle, PseudoElement, StyleTree,
+};
 
 use crate::{Control, ImageSizes, control, table};
 
 #[derive(Debug)]
 pub(crate) struct LayoutBox {
     pub node: Option<NodeId>,
+    /// Set for a `::before` or `::after` box, which has no node of its own.
+    pub generated: Option<(NodeId, PseudoElement)>,
     pub style: Arc<ComputedStyle>,
     pub marker: Option<String>,
     pub content: BoxContent,
@@ -42,6 +46,8 @@ pub(crate) struct Span {
 pub(crate) enum InlineItem {
     Text(String, Span),
     Break,
+    /// Text the box must be wide enough for, though it is not shown.
+    Room(String, Span),
     /// A positioned box, kept where it would have been.
     OutOfFlow(Box<LayoutBox>),
     Float(Box<LayoutBox>),
@@ -99,7 +105,10 @@ impl Pending {
             InlineItem::Break | InlineItem::Atomic(..) => true,
             InlineItem::Gap(width, _) => *width != 0.0,
             InlineItem::Caret => true,
-            InlineItem::Anchor(_) | InlineItem::OutOfFlow(_) | InlineItem::Float(_) => false,
+            InlineItem::Room(..)
+            | InlineItem::Anchor(_)
+            | InlineItem::OutOfFlow(_)
+            | InlineItem::Float(_) => false,
         })
     }
 }
@@ -189,6 +198,7 @@ impl Builder<'_> {
         };
         let mut built = LayoutBox {
             node: Some(node),
+            generated: None,
             style,
             marker,
             content,
@@ -205,6 +215,19 @@ impl Builder<'_> {
     /// each run of text wrapped in one.
     fn flex_items(&self, node: NodeId, span: &Span, items: &mut Vec<LayoutBox>) {
         let mut text = Pending::default();
+        let item = |which| {
+            let made = self.styles.generated(node, which)?;
+            let mut style = made.style.as_ref().clone();
+            style.blockify();
+            style.float = Float::None;
+            Some(generated_box(
+                (node, which),
+                made,
+                Arc::new(style),
+                span.target,
+            ))
+        };
+        items.extend(item(PseudoElement::Before));
         for &child in self.doc.children(node) {
             match self.doc.data(child) {
                 NodeData::Text(content) => text
@@ -236,6 +259,7 @@ impl Builder<'_> {
             }
         }
         flush(&mut text, &span.style, items);
+        items.extend(item(PseudoElement::After));
     }
 
     fn children(
@@ -251,6 +275,7 @@ impl Builder<'_> {
             .and_then(|e| e.attr("start"))
             .and_then(|s| s.parse::<i64>().ok())
             .unwrap_or(1);
+        self.generated(node, PseudoElement::Before, span, pending, blocks);
         for &child in self.doc.children(node) {
             match self.doc.data(child) {
                 NodeData::Text(text) => pending
@@ -280,6 +305,56 @@ impl Builder<'_> {
                 }
                 _ => {}
             }
+        }
+        self.generated(node, PseudoElement::After, span, pending, blocks);
+    }
+
+    /// Adds an element's `::before` or `::after` box, if it has one.
+    fn generated(
+        &self,
+        node: NodeId,
+        which: PseudoElement,
+        parent: &Span,
+        pending: &mut Pending,
+        blocks: &mut Vec<LayoutBox>,
+    ) {
+        let Some(made) = self.styles.generated(node, which) else {
+            return;
+        };
+        let style = made.style.clone();
+        let boxed = || {
+            Box::new(generated_box(
+                (node, which),
+                made,
+                made.style.clone(),
+                parent.target,
+            ))
+        };
+        if style.out_of_flow() {
+            pending.items.push(InlineItem::OutOfFlow(boxed()));
+        } else if style.float != Float::None {
+            pending.items.push(InlineItem::Float(boxed()));
+        } else if style.display.is_atomic() {
+            pending
+                .items
+                .push(InlineItem::Atomic(boxed(), parent.clone()));
+        } else if style.display == Display::Inline {
+            let span = inline_span(style, parent, parent.target);
+            let (before, after) = inline_gaps(&span.style);
+            if before != 0.0 {
+                pending.items.push(InlineItem::Gap(before, span.clone()));
+            }
+            if !made.text.is_empty() {
+                pending
+                    .items
+                    .push(InlineItem::Text(made.text.clone(), span.clone()));
+            }
+            if after != 0.0 {
+                pending.items.push(InlineItem::Gap(after, span));
+            }
+        } else {
+            flush(pending, &parent.style, blocks);
+            blocks.push(*boxed());
         }
     }
 
@@ -325,26 +400,12 @@ impl Builder<'_> {
             return;
         }
 
-        let span = Span {
-            background: if style.background.a > 0 {
-                style.background
-            } else {
-                parent.background
-            },
-            target: self.target_of(node).or(parent.target),
-            style,
-        };
+        let target = self.target_of(node).or(parent.target);
+        let span = inline_span(style, parent, target);
         if let Some(anchor) = self.anchor_of(node) {
             pending.items.push(InlineItem::Anchor(anchor));
         }
-        // Percentages on inline margins and padding are ignored.
-        let px = |length: Option<Length>| match length {
-            Some(Length::Px(px)) => px,
-            _ => 0.0,
-        };
-        let border = span.style.border_width();
-        let before = px(span.style.margin.left) + px(Some(span.style.padding.left)) + border.left;
-        let after = px(span.style.margin.right) + px(Some(span.style.padding.right)) + border.right;
+        let (before, after) = inline_gaps(&span.style);
         if before != 0.0 {
             pending.items.push(InlineItem::Gap(before, span.clone()));
         }
@@ -374,6 +435,64 @@ impl Builder<'_> {
                     }
             })
         })
+    }
+}
+
+/// What the content of an inline box carries.
+fn inline_span(style: Arc<ComputedStyle>, parent: &Span, target: Option<NodeId>) -> Span {
+    Span {
+        background: if style.background.a > 0 {
+            style.background
+        } else {
+            parent.background
+        },
+        target,
+        style,
+    }
+}
+
+/// The room an inline box takes before and after its content. Percentages on
+/// its margins and padding are ignored.
+fn inline_gaps(style: &ComputedStyle) -> (f32, f32) {
+    let px = |length: Option<Length>| match length {
+        Some(Length::Px(px)) => px,
+        _ => 0.0,
+    };
+    let border = style.border_width();
+    (
+        px(style.margin.left) + px(Some(style.padding.left)) + border.left,
+        px(style.margin.right) + px(Some(style.padding.right)) + border.right,
+    )
+}
+
+/// A `::before` or `::after` box that is not part of a line of text.
+fn generated_box(
+    of: (NodeId, PseudoElement),
+    made: &Generated,
+    style: Arc<ComputedStyle>,
+    target: Option<NodeId>,
+) -> LayoutBox {
+    // A generated box holds only text, so it is never laid out as a table.
+    let mut style = style;
+    if style.display == Display::InlineTable {
+        Arc::make_mut(&mut style).display = Display::InlineBlock;
+    } else if style.display.is_table() || style.display.is_table_structure() {
+        Arc::make_mut(&mut style).display = Display::Block;
+    }
+    let span = Span {
+        style: style.clone(),
+        background: Color::TRANSPARENT,
+        target,
+    };
+    let text = (!made.text.is_empty()).then(|| InlineItem::Text(made.text.clone(), span));
+    LayoutBox {
+        node: None,
+        generated: Some(of),
+        style,
+        marker: None,
+        content: BoxContent::Inline(text.into_iter().collect()),
+        span: (1, 1),
+        control: None,
     }
 }
 
@@ -413,6 +532,7 @@ fn flush(pending: &mut Pending, parent: &Arc<ComputedStyle>, blocks: &mut Vec<La
     style.display = Display::Block;
     blocks.push(LayoutBox {
         node: None,
+        generated: None,
         style: Arc::new(style),
         marker: None,
         content: BoxContent::Inline(std::mem::take(&mut pending.items)),

@@ -292,10 +292,18 @@ pub(crate) fn widths<'t>(
     };
     let (mut narrowest, mut widest) = (widest(0.0), widest(1.0e7));
     for item in items {
-        if let InlineItem::Float(node) = item {
-            let (min, max) = context.outer_widths(node);
-            narrowest = narrowest.max(min);
-            widest += max;
+        match item {
+            InlineItem::Float(node) => {
+                let (min, max) = context.outer_widths(node);
+                narrowest = narrowest.max(min);
+                widest += max;
+            }
+            InlineItem::Room(text, span) => {
+                let width = context.measurer.width(text, Font::of(&span.style));
+                narrowest = narrowest.max(width);
+                widest = widest.max(width);
+            }
+            _ => {}
         }
     }
     (narrowest, widest)
@@ -364,6 +372,7 @@ pub(crate) fn layout<'t>(
                 }
             }
             // Measured apart, in `widths`.
+            InlineItem::Room(..) => {}
             InlineItem::Float(_) if context.measuring => {}
             InlineItem::Float(node) => {
                 let pending: f32 = lines.word.iter().map(|p| p.width).sum();

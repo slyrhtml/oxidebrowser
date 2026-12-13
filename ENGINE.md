@@ -49,6 +49,9 @@ document.
 - Scroll positions are not part of layout. The display list records clip, scroll
   and fixed regions, and positions are applied when drawing and hit testing.
 - An inline element containing a block is treated as a block.
+- `::before` and `::after` boxes are styled along with their element and built
+  with its children. They have no node in the document; layout and paint record
+  which element made them, for document order and clicks.
 - Trial layouts, used to find heights in flex containers and tables, leave no
   trace and are cached.
 

@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Generated content and triangles</title>
+<style>
+  body { font-family: sans-serif; margin: 24px; color: #222 }
+  h2 { font-size: 16px; margin: 24px 0 8px }
+  .crumbs a + a::before { content: " \203A "; color: #888 }
+  .required::after { content: " *"; color: #c00 }
+  .tag::before { content: attr(data-kind); background: #222; color: #fff;
+                 padding: 2px 6px; margin-right: 8px; border-radius: 3px }
+  .box { border: 1px solid #999; padding: 4px; width: 320px }
+  .box::after { content: ""; display: table; clear: both }
+  .box div { float: left; width: 80px; height: 50px; background: #9cf; margin-right: 8px }
+  .menu { display: inline-block; position: relative }
+  .menu select { appearance: none; border: 1px solid #333; padding: 4px 28px 4px 8px }
+  .menu::after { content: ""; position: absolute; top: 50%; right: 8px; margin-top: -2px;
+                 border-top: 6px solid #333; border-left: 6px solid transparent;
+                 border-right: 6px solid transparent }
+  .shape { display: inline-block; width: 0; height: 0; margin-right: 24px }
+  .up { border-bottom: 40px solid #e65; border-left: 24px solid transparent;
+        border-right: 24px solid transparent }
+  .right { border-left: 40px solid #6a5; border-top: 24px solid transparent;
+           border-bottom: 24px solid transparent }
+  .frame { display: inline-block; width: 40px; height: 16px; border: 12px solid;
+           border-color: #fc6 #c93 #963 #c93 }
+  .hidden-label { display: inline-block; width: 120px; height: 24px; background: #36c;
+                  color: #fff; text-indent: -9999px; white-space: nowrap }
+  .indented { text-indent: 3em; width: 340px }
+</style>
+</head>
+<body>
+  <h2>Text added by the stylesheet</h2>
+  <p class="crumbs"><a href="#">Home</a><a href="#">Docs</a><a href="#">Layout</a></p>
+  <p><span class="required">Email</span></p>
+  <p><span class="tag" data-kind="NOTE">A label taken from an attribute</span></p>
+  <p>A short <q>quotation</q> in a sentence.</p>
+
+  <h2>A box cleared by its own ::after</h2>
+  <div class="box"><div></div><div></div></div>
+
+  <h2>A drop-down with the page's own arrow</h2>
+  <span class="menu"><select><option>English</option><option>Français</option></select></span>
+
+  <h2>Shapes made of borders</h2>
+  <span class="shape up"></span><span class="shape right"></span><span class="frame"></span>
+
+  <h2>Text indent</h2>
+  <div class="hidden-label">Search</div>
+  <p class="indented">The first line of this paragraph starts further in than the lines
+  that follow it, as printed text often does.</p>
+</body>
+</html>

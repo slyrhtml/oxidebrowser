@@ -51,8 +51,18 @@ pub enum PseudoClass {
     /// `:is()` and `:where()`.
     Any(Vec<Compound>),
     /// Valid, but never matches: interaction states, `:visited` and
-    /// pseudo-elements are not supported yet.
+    /// pseudo-elements other than `::before` and `::after` are not supported
+    /// yet.
     Never,
+    /// `::before` or `::after` anywhere but the end of a selector, where it
+    /// matches nothing. At the end it becomes [`Selector::pseudo_element`].
+    Element(PseudoElement),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PseudoElement {
+    Before,
+    After,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -72,6 +82,8 @@ pub struct Selector {
     /// Further conditions, walking away from the subject.
     pub context: Vec<(Combinator, Compound)>,
     pub specificity: Specificity,
+    /// The part of the matched element that is styled, if not the element.
+    pub pseudo_element: Option<PseudoElement>,
 }
 
 impl Selector {
@@ -116,7 +128,14 @@ impl Selector {
                 return None;
             }
         }
-        let subject = parts.pop()?;
+        let mut subject = parts.pop()?;
+        let pseudo_element = subject.pseudos.iter().find_map(|p| match p {
+            PseudoClass::Element(which) => Some(*which),
+            _ => None,
+        });
+        subject
+            .pseudos
+            .retain(|p| !matches!(p, PseudoClass::Element(_)));
         let context = combinators
             .into_iter()
             .rev()
@@ -126,6 +145,7 @@ impl Selector {
             subject,
             context,
             specificity,
+            pseudo_element,
         })
     }
 }
@@ -253,7 +273,11 @@ fn pseudo(tokens: &[Token], pos: &mut usize, spec: &mut Specificity) -> Option<P
                 )
             {
                 spec.2 += 1;
-                return Some(PseudoClass::Never);
+                return Some(match name.as_str() {
+                    "before" => PseudoClass::Element(PseudoElement::Before),
+                    "after" => PseudoClass::Element(PseudoElement::After),
+                    _ => PseudoClass::Never,
+                });
             }
             spec.1 += 1;
             let nth = |a, b, from_end, of_type| PseudoClass::Nth {
@@ -424,10 +448,17 @@ mod tests {
         assert_eq!(nth("li:nth-child(n-2)"), (1, -2));
         assert_eq!(parse("a:not(.x, #y)").unwrap()[0].specificity, (1, 0, 1));
         assert_eq!(parse("a:where(#y)").unwrap()[0].specificity, (0, 0, 1));
+        let part = |s: &str| parse(s).unwrap()[0].pseudo_element;
+        assert_eq!(part("p::before"), Some(PseudoElement::Before));
+        assert_eq!(part("p:after"), Some(PseudoElement::After));
+        assert!(parse("p::before").unwrap()[0].subject.pseudos.is_empty());
+        assert_eq!(part("::after"), Some(PseudoElement::After));
+        // Other parts, and these two in the middle, match nothing.
         assert_eq!(
-            parse("p::before").unwrap()[0].subject.pseudos,
+            parse("p::first-line").unwrap()[0].subject.pseudos,
             [PseudoClass::Never]
         );
+        assert_eq!(part("p::before b"), None);
     }
 
     #[test]

@@ -12,6 +12,7 @@ mod tokenizer;
 pub use media::{MediaContext, MediaList};
 pub use parser::{Declaration, Rule, Stylesheet, parse_declarations};
 pub use selector::{
-    AttributeMatch, AttributeSelector, Combinator, Compound, PseudoClass, Selector, Specificity,
+    AttributeMatch, AttributeSelector, Combinator, Compound, PseudoClass, PseudoElement, Selector,
+    Specificity,
 };
 pub use tokenizer::{Token, tokenize};

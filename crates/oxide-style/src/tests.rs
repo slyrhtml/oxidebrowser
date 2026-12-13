@@ -424,3 +424,74 @@ fn appearance_none_is_noted_and_not_inherited() {
     let style = style_of("p { -webkit-appearance: none }", body);
     assert!(style.plain);
 }
+
+/// The text added before and after the element with id `t`.
+fn generated(css: &str, body: &str) -> (Option<String>, Option<String>) {
+    let doc = oxide_html::parse(&format!("<!DOCTYPE html><body>{body}"));
+    let sheet = Stylesheet::parse(css);
+    let tree = style_document(&doc, &[sheet], &MediaContext::default());
+    let target = doc.element_by_id("t").expect("an element with id t");
+    let text = |which| tree.generated(target, which).map(|g| g.text.clone());
+    (text(PseudoElement::Before), text(PseudoElement::After))
+}
+
+#[test]
+fn content_makes_generated_boxes() {
+    let some = |s: &str| Some(s.to_owned());
+    let body = "<p id=t data-n=7>x</p>";
+    assert_eq!(
+        generated("p::before { content: 'No. ' attr(data-n) ': ' }", body),
+        (some("No. 7: "), None)
+    );
+    // Empty content still makes a box; no content, `none` and `display: none`
+    // do not.
+    assert_eq!(
+        generated("p::after { content: '' }", body),
+        (None, some(""))
+    );
+    for css in [
+        "p::after { color: red }",
+        "p::after { content: 'a' } p::after { content: none }",
+        "p::after { content: 'a'; display: none }",
+        "p::after { content: counter(n) }",
+        "p::after { content: url(a.png) }",
+    ] {
+        assert_eq!(generated(css, body), (None, None), "{css}");
+    }
+    // An invalid declaration leaves the one before it.
+    assert_eq!(
+        generated("p::after { content: 'a'; content: nonsense() }", body),
+        (None, some("a"))
+    );
+    assert_eq!(
+        generated(
+            "p { --mark: '*' } p::after { content: var(--mark) / 'star' }",
+            body
+        ),
+        (None, some("*"))
+    );
+    // Glyphs from icon fonts, which are not loaded, are left out.
+    assert_eq!(
+        generated("p::before { content: '\\f101' }", body),
+        (some(""), None)
+    );
+    assert_eq!(
+        generated("", "<q id=t>x</q>"),
+        (some("\u{201C}"), some("\u{201D}"))
+    );
+}
+
+#[test]
+fn a_generated_box_inherits_from_its_element() {
+    let doc = oxide_html::parse("<body><p id=t>x</p>");
+    let sheet = Stylesheet::parse(
+        "p { color: red; margin: 5px } p::after { content: 'y'; font-weight: bold }",
+    );
+    let tree = style_document(&doc, &[sheet], &MediaContext::default());
+    let node = doc.element_by_id("t").unwrap();
+    let after = &tree.generated(node, PseudoElement::After).unwrap().style;
+    assert_eq!((after.color, after.font_weight), (RED, 700));
+    assert_eq!(after.margin.top, Some(Length::ZERO));
+    // The element itself is not touched by its pseudo-element's rule.
+    assert_eq!(tree.get(node).unwrap().font_weight, 400);
+}

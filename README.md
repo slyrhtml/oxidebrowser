@@ -22,6 +22,7 @@ cargo test --workspace
 - Oxide's own HTML parser, CSS cascade, block and inline layout and GPU painting
 - PNG, JPEG, GIF and WebP images, background images, and linear and radial
   gradients
+- Text and boxes added with `::before` and `::after`
 - Flexbox, grid, tables, floats, `inline-block`, relative, absolute and fixed positioning, `z-index`
   and scrolling boxes
 - Forms: text fields, checkboxes, radio buttons, selects and buttons, sent by

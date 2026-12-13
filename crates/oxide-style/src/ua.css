@@ -85,3 +85,5 @@ input[type=checkbox], input[type=radio] {
 input[disabled], textarea[disabled], select[disabled], button[disabled] {
   color: #808080; background-color: #f4f4f4
 }
+q::before { content: open-quote }
+q::after { content: close-quote }

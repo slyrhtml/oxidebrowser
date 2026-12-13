@@ -13,7 +13,7 @@ use oxide_dom::{
 use oxide_layout::{BoxFragment, Content, Control, Font, Layout, Line, Rect, TextRun};
 use oxide_style::{
     Background, BackgroundImage, BackgroundLayer, BackgroundSize, Color, ComputedStyle, Edges,
-    Gradient, Position, StyleTree,
+    Gradient, Position, PseudoElement, StyleTree,
 };
 
 pub use bitmap::{Bitmap, Images};
@@ -344,6 +344,21 @@ impl<'a> Painter<'a, '_> {
         }
     }
 
+    /// Where a box comes in document order.
+    fn order(&self, fragment: &BoxFragment) -> Option<(usize, u8)> {
+        match fragment.generated {
+            Some((node, PseudoElement::Before)) => Some((node.index(), 1)),
+            // After everything inside the element.
+            Some((mut node, PseudoElement::After)) => {
+                while let Some(&last) = self.doc.children(node).last() {
+                    node = last;
+                }
+                Some((node.index(), 2))
+            }
+            None => fragment.node.map(|node| (node.index(), 0)),
+        }
+    }
+
     /// Paints a box and everything that stacks with it.
     fn stacking_context(&mut self, fragment: &BoxFragment, frame: Option<usize>) {
         // Zero opacity hides the whole subtree.
@@ -353,7 +368,7 @@ impl<'a> Painter<'a, '_> {
         let mut entries = Vec::new();
         self.collect(fragment, frame, &mut entries);
         // Document order within a z-index.
-        entries.sort_by_key(|e| (e.z(), e.fragment.node.map(NodeId::index)));
+        entries.sort_by_key(|e| (e.z(), self.order(e.fragment)));
         let above = entries.partition_point(|e| e.z() < 0);
 
         self.background(fragment, frame);
@@ -403,15 +418,17 @@ impl<'a> Painter<'a, '_> {
         if fragment.control.is_some_and(|c| c.focused) {
             self.focus_ring(fragment.rect, style.border_radius);
         }
-        // A link or control that is a box is clickable all over. A positioned box with a
-        // background hides what is under it from clicks.
-        let own_target = fragment.node.filter(|&n| self.is_target(n));
+        // A link or control that is a box is clickable all over. A positioned
+        // box with a background hides what is under it from clicks. A click on
+        // a generated box is a click on its element.
+        let owner = fragment.node.or(fragment.generated.map(|(node, _)| node));
+        let own_target = owner.filter(|&n| self.is_target(n));
         let covers = style.background.a > 0 || style.background_images.is_some();
         if own_target.is_some() || (positioned(fragment) && covers) {
             self.list.hits.push(Hit {
                 rect: fragment.rect,
                 frame,
-                target: self.enclosing_target(fragment.node),
+                target: self.enclosing_target(owner),
             });
         }
     }
