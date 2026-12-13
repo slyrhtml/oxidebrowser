@@ -314,7 +314,7 @@ fn pseudo(
                 | "valid" | "required" | "placeholder-shown" | "popover-open" | "modal"
                 | "open" | "fullscreen" | "autofill" | "-webkit-autofill" | "user-invalid"
                 | "user-valid" | "read-only" | "read-write" | "optional" | "default"
-                | "in-range" | "out-of-range" => PseudoClass::Never,
+                | "in-range" | "out-of-range" | "host" => PseudoClass::Never,
                 _ => return None,
             })
         }
@@ -359,6 +359,8 @@ fn pseudo(
                         PseudoClass::Any(list)
                     })
                 }
+                // There are no shadow trees to be the host of.
+                "host" | "host-context" => Some(PseudoClass::Never),
                 "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type" => {
                     let (a, b) = an_plus_b(inner)?;
                     spec.1 += 1;
@@ -465,6 +467,8 @@ mod tests {
         );
         assert!(parse(":where(:not(ul > li), :has(a), b)").is_some());
         assert!(parse("a:not(:has(b))").is_none());
+        // Design systems set their variables on `:root, :host`.
+        assert!(parse(":root, :host, :host(.a) b").is_some());
         assert!(parse(&format!("{}a{}", ":is(".repeat(9999), ")".repeat(9999))).is_some());
         let part = |s: &str| parse(s).unwrap()[0].pseudo_element;
         assert_eq!(part("p::before"), Some(PseudoElement::Before));
