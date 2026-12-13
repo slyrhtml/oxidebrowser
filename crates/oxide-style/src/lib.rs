@@ -127,7 +127,7 @@ impl<'a> RuleIndex<'a> {
                 continue;
             }
             let layer = layers.rank(rule.layer.as_ref());
-            for selector in &rule.selectors {
+            for selector in rule.selectors.iter() {
                 if selector.pseudo_element != self.part {
                     continue;
                 }

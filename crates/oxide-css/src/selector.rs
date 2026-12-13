@@ -1,5 +1,7 @@
 //! Selector parsing. Matching lives in `oxide-style`.
 
+use std::{iter, slice, sync::Arc};
+
 use crate::tokenizer::Token;
 
 /// (ids, classes and attributes and pseudo-classes, types)
@@ -10,6 +12,12 @@ const MAX_PARTS: usize = 32;
 /// Deepest `:is()`, `:where()` and `:not()` may nest. Each level can multiply
 /// the work of matching by the depth of the document.
 const MAX_NESTING: usize = 3;
+/// Most parts `&` may stand for, or a nested selector may come to, counting
+/// every simple selector inside it. Nesting repeats selectors inside one
+/// another, so without a bound a short sheet could ask for endless matching.
+const MAX_WEIGHT: usize = 256;
+/// Largest parent copied into a nested selector rather than referred to.
+const MAX_COPIED: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Combinator {
@@ -50,9 +58,9 @@ pub enum PseudoClass {
         of_type: bool,
     },
     OnlyChild,
-    Not(Vec<Selector>),
-    /// `:is()` and `:where()`.
-    Any(Vec<Selector>),
+    Not(Arc<[Selector]>),
+    /// `:is()`, `:where()`, and an `&` that could not be written out.
+    Any(Arc<[Selector]>),
     /// Valid, but never matches: interaction states, `:visited` and
     /// pseudo-elements other than `::before` and `::after` are not supported
     /// yet.
@@ -95,16 +103,109 @@ impl Selector {
     pub fn parse_list(tokens: &[Token]) -> Option<Vec<Selector>> {
         split_commas(tokens)
             .into_iter()
-            .map(|part| Selector::parse(part, 0))
+            .map(|part| Selector::parse(part, 0, &mut Nesting::default()))
             .collect()
     }
 
+    /// Parses the selectors of a rule nested in one that selects `parent`.
+    /// `None` also if nesting them would pass the limits on size.
+    pub(crate) fn parse_nested_list(
+        tokens: &[Token],
+        parent: &Arc<[Selector]>,
+    ) -> Option<Vec<Selector>> {
+        if !fits(parent, MAX_WEIGHT) {
+            return None;
+        }
+        split_commas(tokens)
+            .into_iter()
+            .map(|part| Selector::nested(part, parent))
+            .collect()
+    }
+
+    fn nested(tokens: &[Token], parent: &Arc<[Selector]>) -> Option<Selector> {
+        let tokens = trim(tokens);
+        // `> a` is relative to the parent, as is `a` with no `&` in it.
+        let leading = tokens.first().and_then(combinator);
+        let tokens = &tokens[usize::from(leading.is_some())..];
+        let mut nesting = Nesting {
+            parent: Some(parent),
+            written: false,
+        };
+        let mut selector = Selector::parse(tokens, 0, &mut nesting)?;
+        if leading.is_some() || !nesting.written {
+            let anchor = Compound {
+                pseudos: vec![PseudoClass::Any(parent.clone())],
+                ..Compound::default()
+            };
+            selector
+                .context
+                .push((leading.unwrap_or(Combinator::Descendant), anchor));
+            add(&mut selector.specificity, highest(parent));
+        }
+        selector.write_out(parent);
+        (selector.context.len() < MAX_PARTS
+            && fits(slice::from_ref(&selector), MAX_WEIGHT)
+            && selector.levels() <= MAX_NESTING)
+            .then_some(selector)
+    }
+
+    /// Copies a lone parent into the places `&` stands for it, where that
+    /// means the same and saves matching it apart.
+    fn write_out(&mut self, parent: &Arc<[Selector]>) {
+        let [only] = &**parent else {
+            return;
+        };
+        if !fits(parent, MAX_COPIED) {
+            return;
+        }
+        // A parent of one compound can go anywhere. One that says something
+        // of ancestors or siblings only where nothing is further out.
+        if only.context.is_empty() {
+            merge(&mut self.subject, parent, &only.subject);
+            for (_, compound) in &mut self.context {
+                merge(compound, parent, &only.subject);
+            }
+        } else if self.context.len() + only.context.len() < MAX_PARTS {
+            let outermost = match self.context.last_mut() {
+                Some((_, compound)) => compound,
+                None => &mut self.subject,
+            };
+            if merge(outermost, parent, &only.subject) {
+                self.context.extend(only.context.iter().cloned());
+            }
+        }
+    }
+
+    fn compounds(&self) -> impl Iterator<Item = &Compound> {
+        iter::once(&self.subject).chain(self.context.iter().map(|c| &c.1))
+    }
+
+    /// How many selector lists deep matching this goes.
+    fn levels(&self) -> usize {
+        self.compounds()
+            .flat_map(|c| &c.pseudos)
+            .filter_map(|p| match p {
+                PseudoClass::Any(list) | PseudoClass::Not(list) => {
+                    Some(1 + list.iter().map(Selector::levels).max().unwrap_or(0))
+                }
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
     /// `depth` counts the pseudo-classes this selector is an argument of.
-    fn parse(tokens: &[Token], depth: usize) -> Option<Selector> {
+    fn parse(tokens: &[Token], depth: usize, nesting: &mut Nesting) -> Option<Selector> {
         let tokens = trim(tokens);
         let mut pos = 0;
         let mut specificity = (0, 0, 0);
-        let mut parts = vec![compound(tokens, &mut pos, &mut specificity, depth)?];
+        let mut parts = vec![compound(
+            tokens,
+            &mut pos,
+            &mut specificity,
+            depth,
+            nesting,
+        )?];
         let mut combinators = Vec::new();
         while pos < tokens.len() {
             let mut combinator = None;
@@ -113,21 +214,25 @@ impl Selector {
                     Token::Whitespace => {
                         combinator.get_or_insert(Combinator::Descendant);
                     }
-                    Token::Delim(c @ ('>' | '+' | '~'))
-                        if matches!(combinator, None | Some(Combinator::Descendant)) =>
-                    {
-                        combinator = Some(match c {
-                            '>' => Combinator::Child,
-                            '+' => Combinator::NextSibling,
-                            _ => Combinator::LaterSibling,
-                        });
-                    }
-                    _ => break,
+                    token => match self::combinator(token) {
+                        Some(written)
+                            if matches!(combinator, None | Some(Combinator::Descendant)) =>
+                        {
+                            combinator = Some(written);
+                        }
+                        _ => break,
+                    },
                 }
                 pos += 1;
             }
             combinators.push(combinator?);
-            parts.push(compound(tokens, &mut pos, &mut specificity, depth)?);
+            parts.push(compound(
+                tokens,
+                &mut pos,
+                &mut specificity,
+                depth,
+                nesting,
+            )?);
             if parts.len() > MAX_PARTS {
                 return None;
             }
@@ -152,6 +257,78 @@ impl Selector {
             pseudo_element,
         })
     }
+}
+
+/// What `&` stands for while a selector is read.
+#[derive(Default)]
+struct Nesting<'a> {
+    /// The selectors of the rule around this one.
+    parent: Option<&'a Arc<[Selector]>>,
+    /// Whether an `&` has been seen.
+    written: bool,
+}
+
+fn combinator(token: &Token) -> Option<Combinator> {
+    match token {
+        Token::Delim('>') => Some(Combinator::Child),
+        Token::Delim('+') => Some(Combinator::NextSibling),
+        Token::Delim('~') => Some(Combinator::LaterSibling),
+        _ => None,
+    }
+}
+
+/// The specificity of the most specific of a list.
+fn highest(list: &[Selector]) -> Specificity {
+    list.iter().map(|s| s.specificity).max().unwrap_or_default()
+}
+
+fn add(to: &mut Specificity, more: Specificity) {
+    to.0 = to.0.saturating_add(more.0);
+    to.1 = to.1.saturating_add(more.1);
+    to.2 = to.2.saturating_add(more.2);
+}
+
+/// Whether the selectors have at most `limit` parts between them. Stops
+/// counting as soon as they do not.
+fn fits(list: &[Selector], mut limit: usize) -> bool {
+    fn spend(list: &[Selector], left: &mut usize) -> bool {
+        list.iter().all(|selector| {
+            selector.compounds().all(|c| {
+                let own = 1 + c.ids.len() + c.classes.len() + c.attributes.len() + c.pseudos.len();
+                let Some(rest) = left.checked_sub(own) else {
+                    return false;
+                };
+                *left = rest;
+                c.pseudos.iter().all(|p| match p {
+                    PseudoClass::Any(list) | PseudoClass::Not(list) => spend(list, left),
+                    _ => true,
+                })
+            })
+        })
+    }
+    spend(list, &mut limit)
+}
+
+/// Replaces the `&` in a compound with the parts of the one selector it stands
+/// for. `false` if there is none, or the two name different elements.
+fn merge(into: &mut Compound, parent: &Arc<[Selector]>, from: &Compound) -> bool {
+    let Some(at) = into
+        .pseudos
+        .iter()
+        .position(|p| matches!(p, PseudoClass::Any(list) if Arc::ptr_eq(list, parent)))
+    else {
+        return false;
+    };
+    if into.tag.is_some() && from.tag.is_some() && into.tag != from.tag {
+        return false;
+    }
+    into.pseudos.remove(at);
+    into.tag = into.tag.take().or_else(|| from.tag.clone());
+    into.ids.extend_from_slice(&from.ids);
+    into.classes.extend_from_slice(&from.classes);
+    into.attributes.extend_from_slice(&from.attributes);
+    into.pseudos.extend_from_slice(&from.pseudos);
+    true
 }
 
 pub(crate) fn split_commas(tokens: &[Token]) -> Vec<&[Token]> {
@@ -188,6 +365,7 @@ fn compound(
     pos: &mut usize,
     spec: &mut Specificity,
     depth: usize,
+    nesting: &mut Nesting,
 ) -> Option<Compound> {
     let mut out = Compound::default();
     let start = *pos;
@@ -226,7 +404,20 @@ fn compound(
             }
             Some(Token::Colon) => {
                 *pos += 1;
-                out.pseudos.push(pseudo(tokens, pos, spec, depth)?);
+                out.pseudos.push(pseudo(tokens, pos, spec, depth, nesting)?);
+            }
+            Some(Token::Delim('&')) => {
+                *pos += 1;
+                nesting.written = true;
+                out.pseudos.push(match nesting.parent {
+                    Some(parent) => {
+                        add(spec, highest(parent));
+                        PseudoClass::Any(parent.clone())
+                    }
+                    // With no rule around it, `&` is the root and counts
+                    // for nothing.
+                    None => PseudoClass::Root,
+                });
             }
             _ => break,
         }
@@ -269,6 +460,7 @@ fn pseudo(
     pos: &mut usize,
     spec: &mut Specificity,
     depth: usize,
+    nesting: &mut Nesting,
 ) -> Option<PseudoClass> {
     let element = tokens.get(*pos) == Some(&Token::Colon);
     if element {
@@ -337,21 +529,19 @@ fn pseudo(
             match name.as_str() {
                 "not" | "is" | "where" if depth < MAX_NESTING => {
                     let parse = |part| {
-                        Selector::parse(part, depth + 1).filter(|s| s.pseudo_element.is_none())
+                        Selector::parse(part, depth + 1, nesting)
+                            .filter(|s| s.pseudo_element.is_none())
                     };
                     let parts = split_commas(inner).into_iter();
                     // `:is()` and `:where()` pass over what they do not
                     // understand. `:not()` cannot.
-                    let list: Vec<Selector> = if name == "not" {
-                        parts.map(parse).collect::<Option<_>>()?
+                    let list: Arc<[Selector]> = if name == "not" {
+                        parts.map(parse).collect::<Option<Vec<_>>>()?.into()
                     } else {
-                        parts.filter_map(parse).collect()
+                        parts.filter_map(parse).collect::<Vec<_>>().into()
                     };
-                    let best = list.iter().map(|s| s.specificity).max();
-                    if let Some(best) = best.filter(|_| name != "where") {
-                        spec.0 += best.0;
-                        spec.1 += best.1;
-                        spec.2 += best.2;
+                    if name != "where" {
+                        add(spec, highest(&list));
                     }
                     Some(if name == "not" {
                         PseudoClass::Not(list)

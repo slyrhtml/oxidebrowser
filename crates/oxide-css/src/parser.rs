@@ -12,8 +12,8 @@ use crate::{
     tokenizer::{Token, tokenize},
 };
 
-/// Deepest nesting of `@media`, `@supports` and `@layer` that is followed.
-const MAX_NESTING: usize = 8;
+/// Deepest nesting of rules inside one another that is followed.
+const MAX_NESTING: usize = 16;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Declaration {
@@ -25,7 +25,9 @@ pub struct Declaration {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rule {
-    pub selectors: Vec<Selector>,
+    /// Shared with the other rules that come of the same block, and with the
+    /// `&` of those nested in it.
+    pub selectors: Arc<[Selector]>,
     pub declarations: Vec<Declaration>,
     /// Enclosing `@media` conditions; all of them must match.
     pub media: Vec<Arc<MediaList>>,
@@ -87,7 +89,12 @@ impl Stylesheet {
     /// Never fails: anything not understood is skipped.
     pub fn parse(source: &str) -> Self {
         let mut sheet = Self::default();
-        rules(&tokenize(source), &mut Enclosing::default(), &mut sheet);
+        let tokens = tokenize(source);
+        let mut inside = Enclosing {
+            repeats: tokens.len(),
+            ..Enclosing::default()
+        };
+        rules(&tokens, &mut inside, &mut sheet);
         sheet
     }
 }
@@ -118,9 +125,15 @@ pub(crate) fn block_len(tokens: &[Token]) -> usize {
     tokens.len()
 }
 
-/// The at-rules around the rules being read.
+/// What is around the rules being read.
 #[derive(Default)]
 struct Enclosing {
+    /// The innermost style rule.
+    style: Option<Parent>,
+    /// How many more selectors rules may be given. A block split up by the
+    /// rules nested in it repeats its own, which could otherwise multiply a
+    /// long list many times over.
+    repeats: usize,
     media: Vec<Arc<MediaList>>,
     supports: Vec<Arc<Condition<Support>>>,
     layer: Vec<Arc<str>>,
@@ -163,6 +176,33 @@ fn support(function: Option<&str>, tokens: &[Token]) -> Condition<Support> {
     }
 }
 
+/// A style rule whose block is being read.
+struct Parent {
+    /// What its declarations, and those in at-rules inside it, style.
+    selectors: Arc<[Selector]>,
+    /// What `&` stands for in the style rules inside it, which cannot be a
+    /// pseudo-element.
+    nesting: Arc<[Selector]>,
+}
+
+fn at_keyword(token: &Token) -> Option<&str> {
+    match token {
+        Token::AtKeyword(name) => Some(name),
+        _ => None,
+    }
+}
+
+/// The contents of the braces that `tokens` starts with, and what follows.
+fn braces(tokens: &[Token]) -> (&[Token], &[Token]) {
+    let (block, rest) = tokens.split_at(block_len(tokens));
+    let block = &block[1..];
+    (
+        block.strip_suffix(&[Token::RightBrace]).unwrap_or(block),
+        rest,
+    )
+}
+
+/// The rules of a sheet, or of an at-rule outside any style rule.
 fn rules(mut tokens: &[Token], inside: &mut Enclosing, out: &mut Stylesheet) {
     while let Some(first) = tokens.first() {
         if matches!(
@@ -172,26 +212,24 @@ fn rules(mut tokens: &[Token], inside: &mut Enclosing, out: &mut Stylesheet) {
             tokens = &tokens[1..];
             continue;
         }
-        let at_rule = match first {
-            Token::AtKeyword(name) => Some(name.as_str()),
-            _ => None,
-        };
+        let name = at_keyword(first);
         // Scan the prelude up to its block, or `;` for a statement at-rule.
         let mut end = 0;
         while end < tokens.len() {
             match tokens[end] {
                 Token::LeftBrace => break,
-                Token::Semicolon if at_rule.is_some() => break,
+                Token::Semicolon if name.is_some() => break,
                 _ => end += block_len(&tokens[end..]),
             }
         }
         if end >= tokens.len() {
             return;
         }
+        let prelude = &tokens[..end];
         if tokens[end] == Token::Semicolon {
             // `@layer a, b;` sets the order of layers before they are filled.
-            if at_rule.is_some_and(|name| name.eq_ignore_ascii_case("layer")) {
-                for part in split_commas(&tokens[1..end]) {
+            if name.is_some_and(|name| name.eq_ignore_ascii_case("layer")) {
+                for part in split_commas(&prelude[1..]) {
                     if let Some(name) = layer_name(part) {
                         declare(&[inside.layer.clone(), name].concat(), out);
                     }
@@ -200,66 +238,153 @@ fn rules(mut tokens: &[Token], inside: &mut Enclosing, out: &mut Stylesheet) {
             tokens = &tokens[end + 1..];
             continue;
         }
-        let len = block_len(&tokens[end..]);
-        let block = &tokens[end + 1..end + len];
-        let block = block.strip_suffix(&[Token::RightBrace]).unwrap_or(block);
-        let prelude = &tokens[..end];
-        match at_rule.map(str::to_ascii_lowercase).as_deref() {
-            Some("media") if inside.depth < MAX_NESTING => {
-                inside.media.push(Arc::new(MediaList::parse(&prelude[1..])));
+        let (block, rest) = braces(&tokens[end..]);
+        match name {
+            Some(name) => at_rule(name, prelude, block, inside, out),
+            None => style_rule(prelude, block, inside, out),
+        }
+        tokens = rest;
+    }
+}
+
+/// An at-rule with a block.
+fn at_rule(
+    name: &str,
+    prelude: &[Token],
+    block: &[Token],
+    inside: &mut Enclosing,
+    out: &mut Stylesheet,
+) {
+    if inside.depth >= MAX_NESTING {
+        return;
+    }
+    match name.to_ascii_lowercase().as_str() {
+        "media" => {
+            inside.media.push(Arc::new(MediaList::parse(&prelude[1..])));
+            nested(block, inside, out);
+            inside.media.pop();
+        }
+        "supports" => {
+            let condition = condition::parse(&prelude[1..], &support);
+            inside.supports.push(Arc::new(condition));
+            nested(block, inside, out);
+            inside.supports.pop();
+        }
+        "layer" => {
+            let named = trim(&prelude[1..]);
+            let name = if named.is_empty() {
+                // Each unnamed block is a layer of its own. The space keeps
+                // it apart from anything a sheet could write.
+                static NEXT: AtomicU64 = AtomicU64::new(0);
+                let number = NEXT.fetch_add(1, Ordering::Relaxed);
+                Some(vec![format!(" {number}").into()])
+            } else {
+                layer_name(named)
+            };
+            if let Some(name) = name {
+                let outer = inside.layer.len();
+                inside.layer.extend(name);
+                declare(&inside.layer, out);
                 nested(block, inside, out);
-                inside.media.pop();
-            }
-            Some("supports") if inside.depth < MAX_NESTING => {
-                let condition = condition::parse(&prelude[1..], &support);
-                inside.supports.push(Arc::new(condition));
-                nested(block, inside, out);
-                inside.supports.pop();
-            }
-            Some("layer") if inside.depth < MAX_NESTING => {
-                let named = trim(&prelude[1..]);
-                let name = if named.is_empty() {
-                    // Each unnamed block is a layer of its own. The space
-                    // keeps it apart from anything a sheet could write.
-                    static NEXT: AtomicU64 = AtomicU64::new(0);
-                    let number = NEXT.fetch_add(1, Ordering::Relaxed);
-                    Some(vec![format!(" {number}").into()])
-                } else {
-                    layer_name(named)
-                };
-                if let Some(name) = name {
-                    let outer = inside.layer.len();
-                    inside.layer.extend(name);
-                    declare(&inside.layer, out);
-                    nested(block, inside, out);
-                    inside.layer.truncate(outer);
-                }
-            }
-            Some(_) => {}
-            None => {
-                if let Some(selectors) = Selector::parse_list(prelude) {
-                    let declarations = declarations(block);
-                    if !declarations.is_empty() {
-                        out.rules.push(Rule {
-                            selectors,
-                            declarations,
-                            media: inside.media.clone(),
-                            supports: inside.supports.clone(),
-                            layer: (!inside.layer.is_empty())
-                                .then(|| inside.layer.as_slice().into()),
-                        });
-                    }
-                }
+                inside.layer.truncate(outer);
             }
         }
-        tokens = &tokens[end + len..];
+        _ => {}
     }
+}
+
+fn style_rule(prelude: &[Token], block: &[Token], inside: &mut Enclosing, out: &mut Stylesheet) {
+    if inside.depth >= MAX_NESTING {
+        return;
+    }
+    let selectors = match &inside.style {
+        None => Selector::parse_list(prelude),
+        Some(parent) => Selector::parse_nested_list(prelude, &parent.nesting),
+    };
+    let Some(selectors) = selectors else {
+        return;
+    };
+    let selectors: Arc<[Selector]> = selectors.into();
+    let nesting = if selectors.iter().any(|s| s.pseudo_element.is_some()) {
+        let elements = selectors.iter().filter(|s| s.pseudo_element.is_none());
+        elements.cloned().collect::<Vec<_>>().into()
+    } else {
+        selectors.clone()
+    };
+    let outer = inside.style.replace(Parent { selectors, nesting });
+    nested(block, inside, out);
+    inside.style = outer;
 }
 
 fn nested(block: &[Token], inside: &mut Enclosing, out: &mut Stylesheet) {
     inside.depth += 1;
-    rules(block, inside, out);
+    if inside.style.is_some() {
+        style_block(block, inside, out);
+    } else {
+        rules(block, inside, out);
+    }
     inside.depth -= 1;
+}
+
+/// The inside of a style rule, or of an at-rule within one: declarations, with
+/// rules nested among them.
+fn style_block(mut tokens: &[Token], inside: &mut Enclosing, out: &mut Stylesheet) {
+    let mut pending = Vec::new();
+    while let Some(first) = tokens.first() {
+        if matches!(
+            first,
+            Token::Whitespace | Token::Semicolon | Token::RightBrace
+        ) {
+            tokens = &tokens[1..];
+            continue;
+        }
+        // Only a custom property may have braces in its value. Anywhere else
+        // they make what came before them the start of a rule.
+        let custom = matches!(first, Token::Ident(name) if name.starts_with("--"));
+        let mut end = 0;
+        while end < tokens.len() && tokens[end] != Token::Semicolon {
+            if tokens[end] == Token::LeftBrace && !custom {
+                break;
+            }
+            end += block_len(&tokens[end..]);
+        }
+        if tokens.get(end) == Some(&Token::LeftBrace) {
+            // What was declared before the rule comes before it in the cascade.
+            give(&mut pending, inside, out);
+            let (block, rest) = braces(&tokens[end..]);
+            match at_keyword(first) {
+                Some(name) => at_rule(name, &tokens[..end], block, inside, out),
+                None => style_rule(&tokens[..end], block, inside, out),
+            }
+            tokens = rest;
+        } else {
+            pending.extend(declaration(&tokens[..end]));
+            tokens = &tokens[(end + 1).min(tokens.len())..];
+        }
+    }
+    give(&mut pending, inside, out);
+}
+
+/// Makes a rule of the declarations read so far.
+fn give(pending: &mut Vec<Declaration>, inside: &mut Enclosing, out: &mut Stylesheet) {
+    let declarations = std::mem::take(pending);
+    let Some(parent) = &inside.style else {
+        return;
+    };
+    let Some(left) = inside.repeats.checked_sub(parent.selectors.len()) else {
+        return;
+    };
+    if declarations.is_empty() {
+        return;
+    }
+    inside.repeats = left;
+    out.rules.push(Rule {
+        selectors: parent.selectors.clone(),
+        declarations,
+        media: inside.media.clone(),
+        supports: inside.supports.clone(),
+        layer: (!inside.layer.is_empty()).then(|| inside.layer.as_slice().into()),
+    });
 }
 
 fn declarations(mut tokens: &[Token]) -> Vec<Declaration> {
@@ -317,6 +442,7 @@ fn declaration(tokens: &[Token]) -> Option<Declaration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::selector::Combinator;
 
     fn names(sheet: &Stylesheet) -> Vec<Vec<&str>> {
         sheet
@@ -342,6 +468,7 @@ mod tests {
             [
                 vec!["color", "margin"],
                 vec!["--Foo", "top"],
+                vec!["color"],
                 vec!["width", "content"],
                 vec!["height"],
             ]
@@ -385,5 +512,108 @@ mod tests {
         assert_eq!(layer(1).as_deref(), Some("theme.dark"));
         assert_eq!(layer(2), None);
         assert_eq!(sheet.rules[2].supports.len(), 1);
+    }
+
+    /// The selectors of each rule, written back as `tag`, `.class` and `#id`,
+    /// with `&` for one that was not written out.
+    fn written(css: &str) -> Vec<String> {
+        fn selector(selector: &Selector) -> String {
+            let compound = |c: &crate::Compound| {
+                let mut text = c.tag.clone().unwrap_or_default();
+                text.extend(c.ids.iter().map(|id| format!("#{id}")));
+                text.extend(c.classes.iter().map(|class| format!(".{class}")));
+                text.extend(c.pseudos.iter().map(|_| "&"));
+                text
+            };
+            let mut text = String::new();
+            for (combinator, outer) in selector.context.iter().rev() {
+                let sign = match combinator {
+                    Combinator::Descendant => " ",
+                    Combinator::Child => " > ",
+                    Combinator::NextSibling => " + ",
+                    Combinator::LaterSibling => " ~ ",
+                };
+                text = text + &compound(outer) + sign;
+            }
+            text + &compound(&selector.subject)
+        }
+        let sheet = Stylesheet::parse(css);
+        let list = |rule: &Rule| rule.selectors.iter().map(selector).collect::<Vec<_>>();
+        sheet.rules.iter().map(|r| list(r).join(", ")).collect()
+    }
+
+    #[test]
+    fn nested_selectors_are_written_out_under_one_parent() {
+        assert_eq!(
+            written(
+                ".a { .b { x: 1 } > .c { x: 1 } & + & { x: 1 } &.d, .e & { x: 1 }
+                      ~ em { x: 1 } p& { x: 1 } }"
+            ),
+            [
+                ".a .b",
+                ".a > .c",
+                ".a + .a",
+                ".d.a, .e .a",
+                ".a ~ em",
+                "p.a"
+            ]
+        );
+        assert_eq!(
+            written("main > .a { .b { .c { x: 1 } } & .d { x: 1 } }"),
+            ["main > .a .b .c", "main > .a .d"]
+        );
+        // A parent with ancestors of its own stays apart where it is not the
+        // outermost part, and so does a list of parents.
+        assert_eq!(written("a b { .c & { x: 1 } }"), [".c &"]);
+        assert_eq!(written("a, .b { .c { x: 1 } }"), ["& .c"]);
+        assert_eq!(written("div { span& { x: 1 } }"), ["span&"]);
+    }
+
+    #[test]
+    fn declarations_and_nested_rules_keep_their_order() {
+        let sheet = Stylesheet::parse(
+            "a { p: 1; b { q: 1 } r: 1; @media print { s: 1; c { t: 1 } } u: 1;
+                 --v: { w: 1 }; x:hover { y: 1 } }",
+        );
+        let rules: Vec<(usize, &str, usize)> = sheet
+            .rules
+            .iter()
+            .map(|r| {
+                let depth = r.selectors[0].context.len();
+                (depth, r.declarations[0].name.as_str(), r.media.len())
+            })
+            .collect();
+        assert_eq!(
+            rules,
+            [
+                (0, "p", 0),
+                (1, "q", 0),
+                (0, "r", 0),
+                (0, "s", 1),
+                (1, "t", 1),
+                (0, "u", 0),
+                (1, "y", 0),
+            ]
+        );
+        // The custom property keeps its braces and is not taken for a rule.
+        assert_eq!(sheet.rules[5].declarations[1].name, "--v");
+    }
+
+    #[test]
+    fn nesting_cannot_be_made_to_grow_without_bound() {
+        let selectors = |css: &str| {
+            let sheet = Stylesheet::parse(css);
+            sheet.rules.iter().map(|r| r.selectors.len()).sum::<usize>()
+        };
+        // Lists inside lists, each naming the one before it.
+        let lists = "a, b { & & & & { ".repeat(12) + "x: 1" + &"}".repeat(24);
+        assert!(selectors(&lists) < 20);
+        // A long list repeated by everything that splits its block up.
+        let long = "a,".repeat(2000) + "a {" + &"b {} x: 1;".repeat(2000) + "}";
+        assert!(selectors(&long) <= tokenize(&long).len());
+        // And nothing may be nested in it.
+        assert_eq!(selectors(&("a,".repeat(2000) + "a { b { x: 1 } }")), 0);
+        Stylesheet::parse(&"a {".repeat(10_000));
+        Stylesheet::parse(&"& > & {".repeat(10_000));
     }
 }

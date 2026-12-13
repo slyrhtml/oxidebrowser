@@ -1,8 +1,9 @@
 //! CSS tokenizing and parsing: rules, selectors, declarations and media
 //! queries. Values stay as token lists; `oxide-style` interprets them.
 //!
-//! Skipped entirely: `@import`, `@font-face`, `@keyframes`, at-rules other
-//! than `@media`, `@supports` and `@layer`, and nested style rules.
+//! Style rules may nest in one another. Skipped entirely: `@import`,
+//! `@font-face`, `@keyframes`, and at-rules other than `@media`, `@supports`
+//! and `@layer`.
 
 mod condition;
 mod media;

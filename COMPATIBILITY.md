@@ -39,6 +39,10 @@ Computing a property does not mean it is drawn yet; that depends on layout.
   up to three deep. Interaction states, `:visited`, `:host` and pseudo-elements
   other than `::before` and `::after` parse but never match. `:has` is not
   supported.
+- **Nesting:** style rules, `@media`, `@supports` and `@layer` nested in a style
+  rule, with `&` or a leading combinator. Under a list of parents, `&` counts
+  towards the three-deep limit above. A nested rule whose selector comes to more
+  than 256 parts with its parents written out is skipped.
 - **Generated content:** `::before` and `::after` with `content` made of
   strings, `attr()` and quote marks, and the quotes around `<q>`. Counters and
   pictures in `content` are not supported, and such a rule adds nothing. Glyphs
@@ -81,7 +85,7 @@ Computing a property does not mean it is drawn yet; that depends on layout.
   pixels is kept for layout; combinations that do not reduce to one value with a
   floor and a ceiling are ignored, and table columns ignore mixed widths.
 - **Unsupported:** `vertical-align` outside table
-  cells, transitions, animations, `@import`, `@container`, `@font-face`, `@keyframes`, CSS nesting.
+  cells, transitions, animations, `@import`, `@container`, `@font-face`, `@keyframes`.
 
 ## Layout and painting
 

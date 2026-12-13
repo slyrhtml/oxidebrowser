@@ -40,6 +40,47 @@ fn specificity_then_order() {
 }
 
 #[test]
+fn nested_rules() {
+    let body = "<div class=card><p id=t class='a b'>x</p></div>";
+    let color = |css: &str| style_of(css, body).color;
+    assert_eq!(color(".card { p { color: red } }"), RED);
+    assert_eq!(color(".card { > .a { color: red } }"), RED);
+    assert_eq!(color(".a { .card & { color: red } }"), RED);
+    assert_eq!(color(".a { &.b { color: red } }"), RED);
+    assert_eq!(color(".card { .a & { color: red } }"), Color::BLACK);
+    // What follows a nested rule comes after it, and `&` alone ties with it.
+    assert_eq!(color(".a { & { color: red } color: blue }"), BLUE);
+    assert_eq!(color(".a { color: red; & { color: blue } }"), BLUE);
+    // `&` counts as the most specific of its parents, the declarations after
+    // a nested rule as whichever of them matched.
+    assert_eq!(
+        color("#no, p { & { color: red } } .a.b { color: blue }"),
+        RED
+    );
+    assert_eq!(color("#no, p { & {} color: red } .a { color: blue }"), BLUE);
+    // Group rules inside a style rule style what it selects.
+    assert_eq!(color("p { @media (width > 1px) { color: red } }"), RED);
+    assert_eq!(
+        color(".card { @supports (top: 0) { p { color: red } } }"),
+        RED
+    );
+    assert_eq!(color("p { @layer x { color: red } color: blue }"), BLUE);
+    // With nothing around it, `&` is the root.
+    assert_eq!(color("& p { color: red }"), RED);
+    assert_eq!(
+        generated(".a { &::after { content: 'y' } }", "<p id=t class=a>x</p>"),
+        (None, Some("y".to_owned()))
+    );
+    assert_eq!(
+        generated(
+            ".a::after { @media all { content: 'y' } }",
+            "<p id=t class=a>x</p>"
+        ),
+        (None, Some("y".to_owned()))
+    );
+}
+
+#[test]
 fn important_and_inline() {
     let body = "<p id=t style='color: green'>x</p>";
     assert_eq!(style_of("#t { color: red }", body).color, GREEN);

@@ -22,9 +22,8 @@ changed, random-input tests of the parsers and layout, `calc()`, `min()`,
 `max()` and `clamp()`, grid, background images, linear and radial gradients,
 `::before` and `::after`, `text-indent`, transforms that move or hide boxes, SVG
 shapes and gradients, `@supports`, cascade layers, range media queries, logical
-properties, whole selectors in `:is()`, `:where()` and `:not()`, and
-`display: contents`.
+properties, whole selectors in `:is()`, `:where()` and `:not()`,
+`display: contents`, and CSS nesting.
 
 Not done: transforms that turn or resize, SVG text, clipping and masks,
-container queries, `:has()`, CSS nesting, incremental layout and coverage-guided
-fuzzing.
+container queries, `:has()`, incremental layout and coverage-guided fuzzing.
