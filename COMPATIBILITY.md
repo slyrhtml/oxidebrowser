@@ -35,9 +35,10 @@ Computing a property does not mean it is drawn yet; that depends on layout.
 
 - **Selectors:** type, universal, id, class, attribute (all operators), the four
   combinators, `:root`, `:link`, `:empty`, `:first/last/only-child`,
-  `:nth-*`, `:not`, `:is`, `:where` (simple arguments only). Interaction states,
-  `:visited` and pseudo-elements other than `::before` and `::after` parse but
-  never match.
+  `:nth-*`, and `:not`, `:is` and `:where` with whole selectors inside, nested
+  up to three deep. Interaction states, `:visited`, `:host` and pseudo-elements
+  other than `::before` and `::after` parse but never match. `:has` is not
+  supported.
 - **Generated content:** `::before` and `::after` with `content` made of
   strings, `attr()` and quote marks, and the quotes around `<q>`. Counters and
   pictures in `content` are not supported, and such a rule adds nothing. Glyphs
@@ -45,10 +46,19 @@ Computing a property does not mean it is drawn yet; that depends on layout.
   controls other than `<button>` and `<br>` get no generated boxes. A generated
   box is never laid out as a table or a flex container.
 - **Cascade:** origin, importance, specificity, order, `style` attribute,
-  `inherit`, `initial`, `unset`, custom properties and `var()`. `revert` acts
-  like `unset`.
-- **Media queries:** types, width, height, orientation, color scheme, reduced
-  motion. Other features and range syntax never match.
+  cascade layers (`@layer`), `inherit`, `initial`, `unset`, custom properties and
+  `var()`. `revert` acts like `unset`, and `revert-layer` is ignored.
+- **Media queries:** types, width and height (also in the `width >= 600px`
+  form), orientation, color scheme, reduced motion, and `and`, `or` and `not`.
+  `hover`, `pointer`, `forced-colors`, contrast and transparency preferences
+  answer as for a desktop screen with a mouse. Other features never match.
+- **`@supports`:** declarations and `selector()`, with `and`, `or` and `not`. A
+  declaration counts as supported if Oxide reads its value, which does not mean
+  that it draws it. Custom properties and values using `var()` always count.
+  Container queries (`@container`) are not supported.
+- **Logical properties:** sizes, margins, padding, borders and insets named
+  `inline` and `block`, always for left-to-right, top-to-bottom text. Logical
+  corner radii are not read.
 - **Properties:** display, visibility, color, background color, font (size,
   weight, style, generic family), line-height, text alignment, decoration and
   transform and indent, `appearance: none`, white-space, list style, margin, padding, border, border-radius,
@@ -68,7 +78,7 @@ Computing a property does not mean it is drawn yet; that depends on layout.
   pixels is kept for layout; combinations that do not reduce to one value with a
   floor and a ceiling are ignored, and table columns ignore mixed widths.
 - **Unsupported:** `vertical-align` outside table
-  cells, transitions, animations, `@import`, `@supports`, `@font-face`, `@keyframes`, CSS nesting.
+  cells, transitions, animations, `@import`, `@container`, `@font-face`, `@keyframes`, CSS nesting.
 
 ## Layout and painting
 
@@ -91,6 +101,8 @@ Grid: templates with lengths, percentages, `fr`, `auto`, `min-content`,
 name; automatic placement by row or column, with `dense`; implicit tracks; gaps
 and alignment. Named lines are ignored and subgrid is unsupported. Sizing is
 simplified: an item spanning tracks shares what it needs equally between them.
+A column does not grow past the room it has for content that can scroll or be
+cut off.
 `dense` is ignored past 2000 items.
 
 Tables: automatic column widths, `colspan`, `rowspan`, captions, header and

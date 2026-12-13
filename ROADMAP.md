@@ -20,8 +20,10 @@ Done: `overflow`, positioning, floats, `inline-block`, flexbox, tables, raster
 images, forms, layout on its own thread with styles reused when they cannot have
 changed, random-input tests of the parsers and layout, `calc()`, `min()`,
 `max()` and `clamp()`, grid, background images, linear and radial gradients,
-`::before` and `::after`, `text-indent`, transforms that move or hide boxes, and
-SVG shapes and gradients.
+`::before` and `::after`, `text-indent`, transforms that move or hide boxes, SVG
+shapes and gradients, `@supports`, cascade layers, range media queries, logical
+properties and whole selectors in `:is()`, `:where()` and `:not()`.
 
 Not done: transforms that turn or resize, SVG text, clipping and masks,
-incremental layout and coverage-guided fuzzing.
+container queries, `:has()`, CSS nesting, incremental layout and coverage-guided
+fuzzing.
