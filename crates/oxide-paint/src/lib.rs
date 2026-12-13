@@ -530,6 +530,7 @@ impl<'a> Painter<'a, '_> {
             .control
             .is_some_and(|c| c.kind == ControlKind::Select)
             && fragment.style.visible
+            && !fragment.style.plain
         {
             self.arrow(fragment, frame);
         }

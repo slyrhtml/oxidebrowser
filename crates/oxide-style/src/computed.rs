@@ -310,6 +310,8 @@ pub struct ComputedStyle {
     pub line_height: LineHeight,
     pub text_align: TextAlign,
     pub white_space: WhiteSpace,
+    /// How far the first line of a block starts from its edge.
+    pub text_indent: Length,
     pub visible: bool,
     pub list_style: ListStyle,
     pub text_transform: TextTransform,
@@ -352,6 +354,8 @@ pub struct ComputedStyle {
     /// Set by `mask-image`. Masks are not drawn, and painting the background
     /// uncut would show a solid block where an icon should be.
     pub masked: bool,
+    /// Set by `appearance: none`: the page draws the control's decorations.
+    pub plain: bool,
     pub vertical_align: VerticalAlign,
     /// True when `opacity` is zero. Partial opacity is not supported.
     pub transparent: bool,
@@ -368,6 +372,7 @@ impl ComputedStyle {
             line_height: LineHeight::Normal,
             text_align: TextAlign::Left,
             white_space: WhiteSpace::Normal,
+            text_indent: Length::ZERO,
             visible: true,
             list_style: ListStyle::Disc,
             text_transform: TextTransform::None,
@@ -397,6 +402,7 @@ impl ComputedStyle {
             flex: FlexStyle::default(),
             grid: None,
             masked: false,
+            plain: false,
             vertical_align: VerticalAlign::Baseline,
             border_collapse: false,
             border_spacing: (0.0, 0.0),
@@ -415,6 +421,7 @@ impl ComputedStyle {
             line_height: parent.line_height,
             text_align: parent.text_align,
             white_space: parent.white_space,
+            text_indent: parent.text_indent,
             visible: parent.visible,
             list_style: parent.list_style,
             text_transform: parent.text_transform,

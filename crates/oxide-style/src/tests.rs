@@ -414,3 +414,13 @@ fn gradients_are_read() {
         assert_eq!(gradient(bad), None, "{bad}");
     }
 }
+
+#[test]
+fn appearance_none_is_noted_and_not_inherited() {
+    let body = "<div style='appearance: none; text-indent: 2em'><p id=t>x</p></div>";
+    let style = style_of("", body);
+    assert!(!style.plain);
+    assert_eq!(style.text_indent, Length::Px(32.0));
+    let style = style_of("p { -webkit-appearance: none }", body);
+    assert!(style.plain);
+}

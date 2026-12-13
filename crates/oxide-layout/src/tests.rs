@@ -171,6 +171,26 @@ fn alignment() {
 }
 
 #[test]
+fn text_indent_moves_only_the_first_line() {
+    let result = run(
+        "#a { text-indent: 30px; width: 60px } #b { text-indent: -9999px }
+         #c { display: inline-block; text-indent: 10% } #d { display: inline-block; text-indent: 7px }",
+        "<div id=a>abcd efgh ijkl</div><div id=b>gone for good</div><div id=c>abcd</div>\
+         <div><span id=d>abcd</span></div>",
+    );
+    let mut lines = Vec::new();
+    all_lines_ref(result.1.root.as_ref().unwrap(), &mut lines);
+    // The indent leaves room for one word; the next line has the full width.
+    assert_eq!(text(&result)[..2], ["abcd", "efgh ijkl"]);
+    assert_eq!((lines[0].runs[0].x, lines[1].runs[0].x), (30.0, 0.0));
+    // Pushed out of sight, and no longer wrapping.
+    assert_eq!(text(&result)[2], "gone for good");
+    assert_eq!(lines[2].runs[0].x, -9999.0);
+    // A shrink-to-fit box makes room for a fixed indent.
+    assert_eq!(rect(&result, "d").width, 27.0);
+}
+
+#[test]
 fn mixed_content_gets_anonymous_boxes() {
     let result = run("", "<div id=outer>before<div id=inner>in</div>after</div>");
     assert_eq!(text(&result), ["before", "in", "after"]);

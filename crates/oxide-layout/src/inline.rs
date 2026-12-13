@@ -50,6 +50,8 @@ struct Lines<'a> {
     x: f32,
     width: f32,
     y: f32,
+    /// Extra space before the text of the first line, possibly negative.
+    indent: f32,
     done: Vec<Line>,
     /// Pieces on the current line.
     current: Vec<Piece<'a>>,
@@ -78,7 +80,7 @@ impl<'a> Lines<'a> {
 
     /// Where the current line starts and how wide it may be, beside floats.
     fn room(&self, context: &Context<'_, '_>) -> (f32, f32) {
-        match context.floats.last() {
+        let (start, width) = match context.floats.last() {
             Some(floats) if !context.measuring => floats.range(
                 self.y,
                 self.strut.line_height_px(),
@@ -86,7 +88,13 @@ impl<'a> Lines<'a> {
                 self.x + self.width,
             ),
             _ => (self.x, self.width),
-        }
+        };
+        let indent = if self.done.is_empty() {
+            self.indent
+        } else {
+            0.0
+        };
+        (start + indent, width - indent)
     }
 
     /// Adds the buffered characters to the pending word and empties the buffer.
@@ -273,10 +281,13 @@ pub(crate) fn widths<'t>(
             width,
             height: None,
         };
+        // A percentage indent is of a width not yet known.
+        let indent = strut.text_indent.resolve(0.0);
         layout(context, items, strut, area, containing, &mut Vec::new())
             .0
             .iter()
-            .map(|line| line.rect.width)
+            .enumerate()
+            .map(|(i, line)| line.rect.width + if i == 0 { indent } else { 0.0 })
             .fold(0.0, f32::max)
     };
     let (mut narrowest, mut widest) = (widest(0.0), widest(1.0e7));
@@ -306,6 +317,11 @@ pub(crate) fn layout<'t>(
         x,
         width,
         y,
+        indent: strut.text_indent.resolve(if context.measuring {
+            0.0
+        } else {
+            containing.width
+        }),
         done: Vec::new(),
         current: Vec::new(),
         used: 0.0,

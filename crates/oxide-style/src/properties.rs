@@ -398,6 +398,8 @@ fn copy(name: &str, from: &ComputedStyle, to: &mut ComputedStyle) {
         "line-height" => to.line_height = from.line_height,
         "text-align" => to.text_align = from.text_align,
         "white-space" => to.white_space = from.white_space,
+        "text-indent" => to.text_indent = from.text_indent,
+        "appearance" | "-webkit-appearance" | "-moz-appearance" => to.plain = from.plain,
         "visibility" => to.visible = from.visible,
         "list-style-type" => to.list_style = from.list_style,
         "text-transform" => to.text_transform = from.text_transform,
@@ -799,6 +801,10 @@ fn set(style: &mut ComputedStyle, name: &str, value: &[Token], context: Context<
             style.border_spacing = (horizontal, vertical);
         }
         "mask-image" => style.masked = word != Some("none"),
+        "text-indent" => style.text_indent = length(single()?, units)?,
+        "appearance" | "-webkit-appearance" | "-moz-appearance" => {
+            style.plain = word? == "none";
+        }
         "float" => {
             style.float = match word? {
                 "left" | "inline-start" => Float::Left,
