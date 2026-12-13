@@ -610,7 +610,8 @@ fn set(style: &mut ComputedStyle, name: &str, value: &[Token], context: Context<
         "display" => {
             style.display = match word? {
                 "none" => Display::None,
-                "inline" | "contents" => Display::Inline,
+                "contents" => Display::Contents,
+                "inline" => Display::Inline,
                 "inline-block" => Display::InlineBlock,
                 "grid" => Display::Grid,
                 "inline-grid" => Display::InlineGrid,

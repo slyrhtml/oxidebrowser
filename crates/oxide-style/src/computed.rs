@@ -13,6 +13,8 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Display {
     None,
+    /// No box of its own: the children take its place in the parent.
+    Contents,
     Block,
     Inline,
     /// Placed in a line like a word, laid out inside like a block.

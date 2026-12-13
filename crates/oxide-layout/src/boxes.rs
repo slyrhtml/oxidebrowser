@@ -218,6 +218,26 @@ impl Builder<'_> {
     /// each run of text wrapped in one.
     fn flex_items(&self, node: NodeId, span: &Span, items: &mut Vec<LayoutBox>) {
         let mut text = Pending::default();
+        self.collect_items(node, span, &mut text, items);
+        flush(&mut text, &span.style, items);
+    }
+
+    /// What an element's children inherit when it has no box of its own.
+    fn unboxed(&self, node: NodeId, style: &ComputedStyle, parent: &Span) -> Span {
+        Span {
+            style: Arc::new(ComputedStyle::inherited(style)),
+            background: parent.background,
+            target: self.target_of(node).or(parent.target),
+        }
+    }
+
+    fn collect_items(
+        &self,
+        node: NodeId,
+        span: &Span,
+        text: &mut Pending,
+        items: &mut Vec<LayoutBox>,
+    ) {
         let item = |which| {
             let made = self.styles.generated(node, which)?;
             let mut style = made.style.as_ref().clone();
@@ -230,7 +250,10 @@ impl Builder<'_> {
                 span.target,
             ))
         };
-        items.extend(item(PseudoElement::Before));
+        if let Some(before) = item(PseudoElement::Before) {
+            flush(text, &span.style, items);
+            items.push(before);
+        }
         for &child in self.doc.children(node) {
             match self.doc.data(child) {
                 NodeData::Text(content) => text
@@ -240,7 +263,14 @@ impl Builder<'_> {
                     let Some(style) = self.styles.get(child) else {
                         continue;
                     };
-                    flush(&mut text, &span.style, items);
+                    if style.display == Display::Contents {
+                        let inner = self.unboxed(child, style, span);
+                        text.items
+                            .extend(self.anchor_of(child).map(InlineItem::Anchor));
+                        self.collect_items(child, &inner, text, items);
+                        continue;
+                    }
+                    flush(text, &span.style, items);
                     let mut style = style.as_ref().clone();
                     style.blockify();
                     style.float = Float::None;
@@ -261,8 +291,10 @@ impl Builder<'_> {
                 _ => {}
             }
         }
-        flush(&mut text, &span.style, items);
-        items.extend(item(PseudoElement::After));
+        if let Some(after) = item(PseudoElement::After) {
+            flush(text, &span.style, items);
+            items.push(after);
+        }
     }
 
     fn children(
@@ -278,6 +310,18 @@ impl Builder<'_> {
             .and_then(|e| e.attr("start"))
             .and_then(|s| s.parse::<i64>().ok())
             .unwrap_or(1);
+        self.flow(node, span, pending, blocks, &mut ordinal);
+    }
+
+    /// Adds what is inside `node` to the flow. `ordinal` numbers list items.
+    fn flow(
+        &self,
+        node: NodeId,
+        span: &Span,
+        pending: &mut Pending,
+        blocks: &mut Vec<LayoutBox>,
+        ordinal: &mut i64,
+    ) {
         self.generated(node, PseudoElement::Before, span, pending, blocks);
         for &child in self.doc.children(node) {
             match self.doc.data(child) {
@@ -289,6 +333,14 @@ impl Builder<'_> {
                     let Some(style) = self.styles.get(child).cloned() else {
                         continue;
                     };
+                    if style.display == Display::Contents {
+                        let inner = self.unboxed(child, &style, span);
+                        pending
+                            .items
+                            .extend(self.anchor_of(child).map(InlineItem::Anchor));
+                        self.flow(child, &inner, pending, blocks, ordinal);
+                        continue;
+                    }
                     let marker = (style.display == Display::ListItem)
                         .then(|| {
                             if let Some(value) = self
@@ -297,10 +349,10 @@ impl Builder<'_> {
                                 .and_then(|e| e.attr("value"))
                                 .and_then(|v| v.parse().ok())
                             {
-                                ordinal = value;
+                                *ordinal = value;
                             }
-                            let marker = marker_text(style.list_style, ordinal);
-                            ordinal = ordinal.saturating_add(1);
+                            let marker = marker_text(style.list_style, *ordinal);
+                            *ordinal = ordinal.saturating_add(1);
                             marker
                         })
                         .flatten();
@@ -324,7 +376,10 @@ impl Builder<'_> {
         let Some(made) = self.styles.generated(node, which) else {
             return;
         };
-        let style = made.style.clone();
+        let mut style = made.style.clone();
+        if style.display == Display::Contents {
+            style = Arc::new(ComputedStyle::inherited(&style));
+        }
         let boxed = || {
             Box::new(generated_box(
                 (node, which),
@@ -425,18 +480,18 @@ impl Builder<'_> {
     /// as a block here.
     fn contains_block(&self, node: NodeId) -> bool {
         self.doc.children(node).iter().any(|&child| {
-            self.styles.get(child).is_some_and(|style| {
-                !style.out_of_flow()
-                    && style.float == Float::None
-                    && match style.display {
-                        Display::Inline => self.contains_block(child),
-                        Display::InlineBlock
-                        | Display::InlineFlex
-                        | Display::InlineGrid
-                        | Display::InlineTable => false,
-                        _ => true,
-                    }
-            })
+            self.styles
+                .get(child)
+                .is_some_and(|style| match style.display {
+                    Display::Contents => self.contains_block(child),
+                    _ if style.out_of_flow() || style.float != Float::None => false,
+                    Display::Inline => self.contains_block(child),
+                    Display::InlineBlock
+                    | Display::InlineFlex
+                    | Display::InlineGrid
+                    | Display::InlineTable => false,
+                    _ => true,
+                })
         })
     }
 }
@@ -479,7 +534,10 @@ fn generated_box(
     let mut style = style;
     if style.display == Display::InlineTable {
         Arc::make_mut(&mut style).display = Display::InlineBlock;
-    } else if style.display.is_table() || style.display.is_table_structure() {
+    } else if style.display == Display::Contents
+        || style.display.is_table()
+        || style.display.is_table_structure()
+    {
         Arc::make_mut(&mut style).display = Display::Block;
     }
     let span = Span {

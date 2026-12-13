@@ -466,6 +466,28 @@ fn compute(declarations: &[&Declaration], context: Context<'_>) -> ComputedStyle
     style
 }
 
+/// Elements that are nothing without their box, so `display: contents` hides
+/// them.
+fn needs_a_box(tag: &str) -> bool {
+    matches!(
+        tag,
+        "br" | "wbr"
+            | "img"
+            | "svg"
+            | "input"
+            | "select"
+            | "textarea"
+            | "canvas"
+            | "video"
+            | "audio"
+            | "iframe"
+            | "embed"
+            | "object"
+            | "meter"
+            | "progress"
+    )
+}
+
 /// Computes the style of every rendered element. `author` sheets are in
 /// document order.
 pub fn style_document(doc: &Document, author: &[Stylesheet], media: &MediaContext) -> StyleTree {
@@ -525,7 +547,17 @@ pub fn style_document(doc: &Document, author: &[Stylesheet], media: &MediaContex
             rem,
             viewport: (media.width, media.height),
         };
-        let style = compute(&ordered, context);
+        let mut style = compute(&ordered, context);
+        if style.display == Display::Contents {
+            if is_root {
+                style.display = Display::Block;
+            } else if needs_a_box(&element.name) {
+                continue;
+            } else {
+                // With no box, there is nothing for `opacity` to act on.
+                style.transparent = parent.transparent;
+            }
+        }
         if is_root {
             rem = style.font_size;
         }

@@ -275,16 +275,19 @@ fn links_and_list_markers() {
     let link = doc.elements_by_tag("a").next();
     assert_eq!(lines[0].runs[0].target, link);
     assert_eq!(lines[0].runs[1].target, None);
+    assert_eq!(markers(&result), ["3.", "9.", "10."]);
+}
 
-    fn markers(f: &BoxFragment, out: &mut Vec<String>) {
+fn markers((_, layout): &(Document, Layout)) -> Vec<String> {
+    fn gather(f: &BoxFragment, out: &mut Vec<String>) {
         out.extend(f.marker.as_ref().map(|m| m.text.clone()));
         if let Content::Boxes(children) = &f.content {
-            children.iter().for_each(|c| markers(c, out));
+            children.iter().for_each(|c| gather(c, out));
         }
     }
     let mut found = Vec::new();
-    markers(layout.root.as_ref().unwrap(), &mut found);
-    assert_eq!(found, ["3.", "9.", "10."]);
+    gather(layout.root.as_ref().unwrap(), &mut found);
+    found
 }
 
 #[test]
@@ -736,4 +739,43 @@ fn a_grid_column_does_not_grow_for_what_can_scroll_or_be_cut_off() {
     ] {
         assert_eq!(width(&child), 100.0, "{child}");
     }
+}
+
+#[test]
+fn children_of_a_box_without_one_join_the_grid_or_row_around_it() {
+    let result = run(
+        "body { width: 100px } p { margin: 0; height: 10px }
+         #g { display: grid; grid-template-columns: 30px 1fr }
+         #f { display: flex }
+         .through { display: contents; margin: 50px; border: 9px solid; position: absolute }",
+        "<div id=g><div class=through><p id=a></p><div class=through><p id=b></p></div></div></div>
+         <div id=f><p id=c>ab</p><div class=through><p id=d>cd</p></div></div>",
+    );
+    assert_eq!(across(&result, &["a", "b"]), [(0.0, 30.0), (30.0, 70.0)]);
+    assert_eq!(across(&result, &["c", "d"]), [(0.0, 10.0), (10.0, 10.0)]);
+    assert_eq!(rect(&result, "f").y, 10.0);
+}
+
+#[test]
+fn text_in_a_box_without_one_stays_in_the_line_around_it() {
+    let result = run(
+        ".through { display: contents; padding: 40px }
+         .through::before { content: '<' } .through::after { content: '>' }
+         #hidden { display: contents }",
+        "<div>a <a href=x class=through>b</a> c<img id=hidden alt=picture></div>
+         <ol><li>one</li><div class=through><li>two</li></div><li>three</li></ol>",
+    );
+    assert_eq!(text(&result)[0], "a <b> c");
+    // A link with no box can still be clicked on.
+    let mut lines = Vec::new();
+    all_lines_ref(result.1.root.as_ref().unwrap(), &mut lines);
+    let link = result.0.elements_by_tag("a").next();
+    assert!(lines[0].runs.iter().any(|run| run.target == link));
+    assert_eq!(markers(&result), ["1.", "2.", "3."]);
+}
+
+#[test]
+fn the_root_element_always_has_a_box() {
+    let result = run("html { display: contents }", "<p id=a>x</p>");
+    assert_eq!(rect(&result, "a").width, 400.0);
 }

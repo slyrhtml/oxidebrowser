@@ -67,6 +67,9 @@ Computing a property does not mean it is drawn yet; that depends on layout.
   `display: inline-block`, and the flexbox properties including `gap` and
   `order`, `border-collapse`, `border-spacing` and, on cells, `vertical-align`,
   and in SVG `fill`, `stroke` and the properties that go with them.
+- **`display: contents`:** the element gets no box and its children take its
+  place. Images and form controls given it are hidden. A fragment link to such
+  an element may not scroll to it when it sits in a flex or grid container.
 - **Transforms:** movement only: `translate()` and `matrix()` in `transform`,
   and the `translate` property, with percentages of the box. A box scaled to
   nothing is hidden. Turning, skewing and resizing are not drawn, and
