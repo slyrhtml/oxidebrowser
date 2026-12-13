@@ -22,6 +22,8 @@ cargo test --workspace
 - Oxide's own HTML parser, CSS cascade, block and inline layout and GPU painting
 - PNG, JPEG, GIF and WebP images, background images, and linear and radial
   gradients
+- SVG pictures and icons: shapes and gradients, not text, drawn by Oxide's own
+  code
 - Text and boxes added with `::before` and `::after`
 - Flexbox, grid, tables, floats, `inline-block`, relative, absolute and fixed positioning, `z-index`
   and scrolling boxes
@@ -31,7 +33,7 @@ cargo test --workspace
 
 ## What does not
 
-No JavaScript, SVG, cookies (so signing
+No JavaScript, cookies (so signing
 in does not work), persistence, find in page, or process isolation. Pages that
 depend on these look wrong or do not work. There is no search engine: type a full address. Some sites refuse
 unfamiliar browsers. See [COMPATIBILITY.md](COMPATIBILITY.md).

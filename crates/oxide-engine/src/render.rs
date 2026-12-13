@@ -12,8 +12,17 @@ use oxide_network::Url;
 use oxide_paint::{Bitmap, DisplayList, Images, ScrollOffsets};
 use oxide_style::StyleTree;
 
-/// The styles last computed for a page, and what they were computed for.
-pub(crate) type StyleCache = Arc<Mutex<Option<(MediaContext, Arc<StyleTree>)>>>;
+use crate::images;
+
+/// Most `<svg>` elements drawn on one page.
+const MAX_DRAWINGS: usize = 1000;
+/// Memory the shapes of a page's `<svg>` elements may take.
+const MAX_DRAWING_BYTES: usize = 64 * 1024 * 1024;
+
+/// The styles last computed for a page, what they were computed for, and the
+/// `<svg>` pictures that look as those styles say.
+pub(crate) type StyleCache = Arc<Mutex<Option<(MediaContext, Styled)>>>;
+pub(crate) type Styled = (Arc<StyleTree>, Arc<Images>);
 
 /// What a page is made of at one moment, ready to be laid out.
 pub struct Snapshot {
@@ -117,7 +126,7 @@ impl Rendered {
 impl Snapshot {
     /// Styles depend only on the document, its stylesheets and the media, so
     /// typing in a form or an image arriving does not compute them again.
-    fn styles(&self, media: &MediaContext) -> Arc<StyleTree> {
+    fn styles(&self, media: &MediaContext) -> Styled {
         let mut cache = self.styles.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((computed_for, styles)) = cache.as_ref()
             && computed_for == media
@@ -129,8 +138,9 @@ impl Snapshot {
             &self.sheets,
             media,
         ));
-        *cache = Some((*media, styles.clone()));
-        styles
+        let styled = (styles.clone(), Arc::new(drawings(&self.document, &styles)));
+        *cache = Some((*media, styled.clone()));
+        styled
     }
 
     fn resolve(&self, node: NodeId) -> Option<Url> {
@@ -141,10 +151,11 @@ impl Snapshot {
     }
 
     pub fn render(&self, media: &MediaContext, measurer: &mut dyn TextMeasurer) -> Rendered {
-        let styles = self.styles(media);
+        let (styles, drawings) = self.styles(media);
         let viewport = (media.width, media.height);
-        let sizes = self
-            .images
+        let mut images = self.images.clone();
+        images.extend(drawings.iter().map(|(&node, d)| (node, d.clone())));
+        let sizes = images
             .iter()
             .map(|(&node, image)| (node, (image.natural.0 as f32, image.natural.1 as f32)))
             .collect();
@@ -177,7 +188,7 @@ impl Snapshot {
             &styles,
             &layout,
             viewport,
-            &self.images,
+            &images,
             &mut background,
         );
 
@@ -208,4 +219,32 @@ impl Snapshot {
             backgrounds_wanted: wanted,
         }
     }
+}
+
+/// A picture for each `<svg>` element that is shown.
+fn drawings(document: &Document, styles: &StyleTree) -> Images {
+    let mut drawings = Images::new();
+    if document.elements_by_tag("svg").next().is_none() {
+        return drawings;
+    }
+    let ids = oxide_svg::ids(document);
+    let mut bytes = 0;
+    let outermost = document.elements_by_tag("svg").filter(|&node| {
+        let mut above = std::iter::successors(document.parent(node), |&p| document.parent(p));
+        !above.any(|p| document.tag(p) == Some("svg"))
+    });
+    for node in outermost {
+        // One that is not styled is not shown.
+        if styles.get(node).is_none() {
+            continue;
+        }
+        if drawings.len() == MAX_DRAWINGS || bytes >= MAX_DRAWING_BYTES {
+            break;
+        }
+        let scene = oxide_svg::from_element(document, styles, node, &ids);
+        let bitmap = images::vector(scene);
+        bytes += bitmap.bytes();
+        drawings.insert(node, Arc::new(bitmap));
+    }
+    drawings
 }

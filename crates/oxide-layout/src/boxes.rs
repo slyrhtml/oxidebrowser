@@ -136,10 +136,13 @@ impl Builder<'_> {
     /// For an image that gets a box of its own, its natural size if known. One
     /// that has not loaded needs both sizes given, or its text is shown.
     fn replaced(&self, node: NodeId, style: &ComputedStyle) -> Option<Option<(f32, f32)>> {
-        if self.doc.tag(node) != Some("img") {
-            return None;
-        }
         let natural = self.images.get(&node).copied();
+        match self.doc.tag(node) {
+            Some("img") => {}
+            // What is inside is drawn, not laid out.
+            Some("svg") => return Some(natural),
+            _ => return None,
+        }
         let sized = style.width.is_some() && style.height.is_some();
         (natural.is_some() || sized).then_some(natural)
     }
@@ -169,7 +172,7 @@ impl Builder<'_> {
             pending.items = control::content(self.doc, self.forms, node, kind, &span);
         } else if flex {
             self.flex_items(node, &span, &mut blocks);
-        } else {
+        } else if self.doc.tag(node) != Some("svg") {
             self.children(node, &span, &mut pending, &mut blocks);
         }
         // Tables and rows hold only boxes, so stray text is wrapped in one.

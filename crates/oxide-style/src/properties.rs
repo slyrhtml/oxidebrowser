@@ -5,6 +5,7 @@ use oxide_css::Token;
 
 use std::sync::Arc;
 
+use crate::svg;
 use crate::transform::Transform;
 use crate::{
     background::{self, Background},
@@ -515,6 +516,10 @@ fn edge<'a, T>(edges: &'a mut Edges<T>, side: &str) -> Option<&'a mut T> {
 
 /// Applies one longhand. An unsupported property or value changes nothing.
 pub(crate) fn apply(style: &mut ComputedStyle, name: &str, value: &[Token], context: Context<'_>) {
+    if svg::is_svg(name) {
+        Arc::make_mut(style.svg.get_or_insert_default()).set(name, value);
+        return;
+    }
     match keyword(value).as_deref() {
         Some("inherit") => return copy(name, context.parent, style),
         Some("initial") => return copy(name, &ComputedStyle::initial(), style),
@@ -596,7 +601,9 @@ fn set(style: &mut ComputedStyle, name: &str, value: &[Token], context: Context<
             style.transparent = match value {
                 [Token::Number(n) | Token::Percentage(n)] => *n <= 0.0,
                 _ => return None,
-            }
+            };
+            // SVG shapes are drawn partly see-through.
+            Arc::make_mut(style.svg.get_or_insert_default()).set(name, value);
         }
         "color" => style.color = color(single()?, context.parent.color)?,
         "background-color" => style.background = color(single()?, style.color)?,

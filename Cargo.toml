@@ -11,6 +11,7 @@ members = [
     "crates/oxide-network",
     "crates/oxide-paint",
     "crates/oxide-style",
+    "crates/oxide-svg",
     "tests/fuzz",
     "tests/policy",
 ]
@@ -32,6 +33,7 @@ oxide-gpu = { path = "crates/oxide-gpu" }
 oxide-engine = { path = "crates/oxide-engine" }
 oxide-html = { path = "crates/oxide-html" }
 oxide-style = { path = "crates/oxide-style" }
+oxide-svg = { path = "crates/oxide-svg" }
 encoding_rs = "0.8"
 
 bytemuck = { version = "1", features = ["derive"] }

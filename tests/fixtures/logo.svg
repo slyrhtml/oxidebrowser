@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120">
+  <style>.ring { fill: none; stroke: #c2410c; stroke-width: 10 }</style>
+  <defs>
+    <linearGradient id="face" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fde68a"/>
+      <stop offset="1" stop-color="#f59e0b"/>
+    </linearGradient>
+  </defs>
+  <circle cx="60" cy="60" r="52" fill="url(#face)"/>
+  <circle class="ring" cx="60" cy="60" r="52"/>
+  <path d="M34 62a26 26 0 0 0 52 0Z" fill="#7c2d12"/>
+  <ellipse cx="44" cy="44" rx="7" ry="10"/>
+  <ellipse cx="76" cy="44" rx="7" ry="10"/>
+</svg>

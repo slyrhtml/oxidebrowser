@@ -8,7 +8,7 @@ Status words: **implemented**, **partial**, **planned**, **unsupported**.
 | Character encodings | implemented via `encoding_rs`: BOM, HTTP charset, `<meta>` prescan |
 | HTML parsing | partial, see below |
 | CSS parsing and cascade | partial, see below |
-| Layout | partial: block flow, inline text, lists, floats, flexbox, grid, tables, images, form controls, positioning, overflow; see below |
+| Layout | partial: block flow, inline text, lists, floats, flexbox, grid, tables, images, SVG, form controls, positioning, overflow; see below |
 | Networking | partial: HTTP/1.1, HTTPS, `file:`, `data:`; no cookies or cache |
 | Forms | partial, see below |
 | JavaScript | unsupported |
@@ -24,7 +24,8 @@ implied end tags, recovery from stray end tags, nesting capped at 256 levels and
 
 Not implemented: the adoption agency algorithm (mis-nested formatting elements),
 table foster parenting, `<template>` contents, SVG and MathML namespaces, script
-escape states, quirks mode.
+escape states, quirks mode. Inside `<svg>`, a tag ending in `/>` closes its
+element.
 
 No web-platform conformance suite has been run.
 
@@ -54,7 +55,8 @@ Computing a property does not mean it is drawn yet; that depends on layout.
   width, height, min/max width and height, box-sizing, `opacity: 0`, position,
   offsets and `inset`, `z-index`, overflow, float, clear and
   `display: inline-block`, and the flexbox properties including `gap` and
-  `order`, `border-collapse`, `border-spacing` and, on cells, `vertical-align`.
+  `order`, `border-collapse`, `border-spacing` and, on cells, `vertical-align`,
+  and in SVG `fill`, `stroke` and the properties that go with them.
 - **Transforms:** movement only: `translate()` and `matrix()` in `transform`,
   and the `translate` property, with percentages of the box. A box scaled to
   nothing is hidden. Turning, skewing and resizing are not drawn, and
@@ -120,15 +122,40 @@ blends, and at most 2000 differently shaped gradients are drawn on one page.
 `border-radius` clips background images, gradients and `<img>`, though not the
 contents of an `overflow: hidden` box.
 
-Images: PNG, JPEG, the first frame of GIF, and WebP, with intrinsic sizing,
+Images: PNG, JPEG, the first frame of GIF, WebP and SVG, with intrinsic sizing,
 aspect ratio and size limits. They load after the page is shown, at most 200 per
-page and 256 MiB of pixels, and are scaled down past 4096 pixels. SVG, AVIF,
+page and 256 MiB of pixels, and are scaled down past 4096 pixels. AVIF,
 `object-fit`, masks and `<picture>` sources are not
 supported; an image that cannot be shown shows its `alt` text. Rounded
 borders use one width and color; square ones whose edges differ in color meet
 on a diagonal, so triangles made of borders draw. Dashed and dotted borders draw
 solid. There is
 no justification, bidirectional paragraph layout, or selection and copy.
+
+## SVG
+
+In image files, backgrounds and `<svg>` elements. Drawn: paths, rectangles,
+circles, ellipses, lines, polylines and polygons; groups, nested `<svg>`,
+`<use>`, `<symbol>` and `<switch>` (its first child); fills and strokes with
+both fill rules, opacity, dashes, caps and joins; linear and radial gradients;
+the `transform` attribute, `viewBox` and `preserveAspectRatio`. Styles come from
+attributes, `style`, `<style>` and, for elements in a page, the page's
+stylesheets.
+
+Not drawn: text, pictures inside pictures, clipping, masks, patterns, markers,
+filters, animation, the CSS `transform` property on shapes, the focal point of a
+radial gradient, and anything in another file that `<use>` points to. Compressed
+`.svgz` files are not unpacked. Links inside a picture cannot be clicked. A
+group's opacity is applied to each of its shapes, so overlaps show through.
+
+Sizing differs from other browsers in two places. An `<svg>` element with a
+`viewBox` but no width or height takes the size of the `viewBox` instead of
+filling its container. A picture without a `viewBox` is stretched with its size
+in image files and backgrounds, and when only percentages size it.
+
+A picture is drawn at twice its size on the page, at most 2048 pixels on a side,
+so it softens if zoomed far beyond that. One page gets at most 1000 `<svg>`
+elements and 192 MiB of drawn pixels.
 
 ## Forms
 

@@ -1,5 +1,6 @@
 //! The computed style of one element.
 
+use crate::svg::SvgStyle;
 use crate::transform::Transform;
 use std::sync::Arc;
 
@@ -359,6 +360,8 @@ pub struct ComputedStyle {
     pub plain: bool,
     /// `None` unless a transform property is set to something.
     pub transform: Option<Arc<Transform>>,
+    /// What this element sets of the properties that paint SVG shapes.
+    pub svg: Option<Arc<SvgStyle>>,
     pub vertical_align: VerticalAlign,
     /// True when `opacity` is zero. Partial opacity is not supported.
     pub transparent: bool,
@@ -407,6 +410,7 @@ impl ComputedStyle {
             masked: false,
             plain: false,
             transform: None,
+            svg: None,
             vertical_align: VerticalAlign::Baseline,
             border_collapse: false,
             border_spacing: (0.0, 0.0),

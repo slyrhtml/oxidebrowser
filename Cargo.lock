@@ -2433,6 +2433,7 @@ dependencies = [
  "oxide-network",
  "oxide-paint",
  "oxide-style",
+ "oxide-svg",
  "thiserror 2.0.21",
  "tracing",
  "url",
@@ -2509,6 +2510,16 @@ dependencies = [
  "oxide-css",
  "oxide-dom",
  "oxide-html",
+]
+
+[[package]]
+name = "oxide-svg"
+version = "0.1.0"
+dependencies = [
+ "oxide-css",
+ "oxide-dom",
+ "oxide-html",
+ "oxide-style",
 ]
 
 [[package]]

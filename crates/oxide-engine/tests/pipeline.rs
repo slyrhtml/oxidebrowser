@@ -156,3 +156,53 @@ fn background_images_are_asked_for_by_painting_and_then_drawn() {
     assert_eq!(wanted, [fixture_address("no-such-file.png")]);
     assert!(page.request_backgrounds(&wanted).is_empty());
 }
+
+#[test]
+fn svg_elements_and_files_are_drawn_at_the_size_shown() {
+    let engine = Engine::new();
+    let mut page = load("svg.html");
+    let pictures = |page: &oxide_engine::Page| -> Vec<(f32, f32, u32)> {
+        page.render(&MediaContext::default(), &mut Fixed)
+            .display
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                DisplayItem::Image { rect, bitmap, .. } => {
+                    Some((rect.width, rect.height, bitmap.width))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    // The elements in the page need nothing loaded.
+    let inline = pictures(&page);
+    assert!(inline.contains(&(16.0, 16.0, 32)), "{inline:?}");
+    assert!(inline.contains(&(32.0, 32.0, 64)), "{inline:?}");
+    assert!(inline.contains(&(420.0, 110.0, 840)), "{inline:?}");
+
+    page.add_images(engine.load_images(&page.url, &page.image_requests(), &|| false));
+    let loaded = pictures(&page);
+    for side in [120.0, 60.0, 24.0] {
+        let expected = (side, side, side as u32 * 2);
+        assert!(loaded.contains(&expected), "{expected:?} in {loaded:?}");
+    }
+}
+
+#[test]
+fn what_is_inside_svg_is_not_shown_as_text() {
+    let page = oxide_engine::Page::from_html(
+        fixture("svg.html"),
+        "<p>a<svg width=20 height=10><text>hidden</text><title>also</title></svg>b</p>",
+    );
+    let rendered = page.render(&MediaContext::default(), &mut Fixed);
+    let text: String = rendered
+        .display
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            DisplayItem::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "ab");
+}

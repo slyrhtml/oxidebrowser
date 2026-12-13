@@ -19,7 +19,7 @@ tr, td, th { vertical-align: inherit }
 center > table { margin-left: auto; margin-right: auto }
 
 head, meta, title, link, style, script, template, noframes, datalist, base,
-[hidden], input[type=hidden], dialog:not([open]), svg, canvas, video, audio,
+[hidden], input[type=hidden], dialog:not([open]), canvas, video, audio,
 iframe, object, embed, map, area, param, source, track, colgroup, col {
   display: none
 }

@@ -28,7 +28,8 @@ document.
 4. **Style** (`oxide-style`): matching and cascade, one computed style per
    element.
 5. **Layout** (`oxide-layout`): box tree, block and inline formatting.
-6. **Paint** (`oxide-paint`): a flat display list in painting order.
+6. **Paint** (`oxide-paint`): a flat display list in painting order. SVG
+   pictures (`oxide-svg`) become pixels here, at the size they are shown.
 7. **Draw** (`oxide-gpu`): instanced quads and a glyph atlas, clipped to the
    page area, under the browser interface.
 
@@ -44,6 +45,10 @@ document.
 - A tiled background is one rectangle whose texture repeats, however small the
   tile. A gradient is a strip of colors made when painting, which the image
   shader lays across the tile.
+- An `<svg>` element is one box to layout, like an image. After styling, its
+  shapes are gathered into a picture, which is kept with the styles.
+- A vector picture is drawn on the CPU at twice its size on the page, and the
+  last few sizes are kept.
 - Painting is what finds out which background images are wanted:
   `Rendered::backgrounds_wanted` lists those that have not arrived.
 - Scroll positions are not part of layout. The display list records clip, scroll

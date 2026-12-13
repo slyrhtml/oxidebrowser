@@ -4,7 +4,10 @@ mod bitmap;
 mod frames;
 mod gradient;
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use oxide_dom::{
     Document, NodeId,
@@ -16,12 +19,14 @@ use oxide_style::{
     Gradient, Position, PseudoElement, StyleTree,
 };
 
-pub use bitmap::{Bitmap, Images};
+pub use bitmap::{Bitmap, Images, Rasterize};
 pub use frames::{Frame, FrameKind, Hit, Placement, ScrollOffsets, intersect};
 pub use gradient::Ramp;
 
 /// Most different gradient strips made for one page.
 const MAX_RAMPS: usize = 2000;
+/// Pixels of vector pictures drawn for one page.
+const MAX_VECTOR_BYTES: usize = 192 * 1024 * 1024;
 
 /// The color of focus rings and ticked controls.
 const ACCENT: Color = Color::rgb(0, 95, 204);
@@ -132,6 +137,8 @@ pub fn paint(
         current: None,
         clips: HashMap::new(),
         ramps: HashMap::new(),
+        vectors: HashSet::new(),
+        vector_bytes: 0,
     };
     if let Some(root) = &layout.root {
         painter.stacking_context(root, None);
@@ -168,6 +175,9 @@ struct Painter<'a, 'b> {
     clips: HashMap<*const BoxFragment, usize>,
     /// The strips made so far, by gradient and tile size.
     ramps: HashMap<(*const Gradient, u32, u32), (Ramp, Arc<Bitmap>)>,
+    /// The drawn vector pictures counted so far, and their memory.
+    vectors: HashSet<u64>,
+    vector_bytes: usize,
 }
 
 fn positioned(fragment: &BoxFragment) -> bool {
@@ -679,8 +689,11 @@ impl<'a> Painter<'a, '_> {
             height: fragment.rect.height - top - border.bottom - pad(style.padding.bottom),
         };
         if rect.width > 0.0 && rect.height > 0.0 {
-            self.switch(frame);
             let bitmap = bitmap.clone();
+            let Some(bitmap) = self.drawn(&bitmap, rect) else {
+                return;
+            };
+            self.switch(frame);
             self.list.items.push(DisplayItem::Image {
                 rect,
                 tile: rect,
@@ -709,6 +722,9 @@ impl<'a> Painter<'a, '_> {
                     };
                     let natural = (bitmap.natural.0 as f32, bitmap.natural.1 as f32);
                     let Some(tile) = tile(&layer, area, Some(natural)) else {
+                        continue;
+                    };
+                    let Some(bitmap) = self.drawn(&bitmap, tile) else {
                         continue;
                     };
                     (tile, bitmap, None)
@@ -746,6 +762,22 @@ impl<'a> Painter<'a, '_> {
                 });
             }
         }
+    }
+
+    /// The pixels of an image shown at the size of `rect`. A page's vector
+    /// pictures stop being drawn once together they take too much memory.
+    fn drawn(&mut self, bitmap: &Arc<Bitmap>, rect: Rect) -> Option<Arc<Bitmap>> {
+        if !bitmap.is_vector() {
+            return Some(bitmap.clone());
+        }
+        if self.vector_bytes >= MAX_VECTOR_BYTES {
+            return None;
+        }
+        let drawn = bitmap.sized(rect.width, rect.height);
+        if self.vectors.insert(drawn.id()) {
+            self.vector_bytes += drawn.rgba.len();
+        }
+        Some(drawn)
     }
 
     fn ramp(&mut self, gradient: &Gradient, tile: Rect) -> Option<(Ramp, Arc<Bitmap>)> {

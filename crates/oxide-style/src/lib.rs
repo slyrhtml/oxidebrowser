@@ -9,6 +9,7 @@ mod gradient;
 mod grid;
 mod matching;
 mod properties;
+mod svg;
 mod transform;
 mod values;
 
@@ -33,6 +34,7 @@ pub use grid::{
 };
 pub use matching::matches;
 pub use oxide_css::PseudoElement;
+pub use svg::{LineCap, LineJoin, Paint, SvgStyle};
 pub use transform::{Step, Transform};
 pub use values::{Color, Length, Linear};
 
@@ -203,7 +205,8 @@ fn attribute_length(value: &str) -> String {
 }
 
 /// Old presentational attributes, which rank below every author rule.
-fn hints(doc: &Document, node: NodeId) -> Vec<Declaration> {
+/// `drawing` is true inside `<svg>`, where attributes paint the shapes.
+fn hints(doc: &Document, node: NodeId, drawing: bool) -> Vec<Declaration> {
     let Some(element) = doc.element(node) else {
         return Vec::new();
     };
@@ -244,6 +247,18 @@ fn hints(doc: &Document, node: NodeId) -> Vec<Declaration> {
                 .map(|v| if v == "all" { "both" } else { v }),
         ),
         _ => {}
+    }
+    if drawing {
+        for attribute in svg::ATTRIBUTES {
+            hint(attribute, element.attr(attribute));
+        }
+        for attribute in ["color", "display", "visibility"] {
+            hint(attribute, element.attr(attribute));
+        }
+        if name == "svg" {
+            hint("width", length("width").as_deref());
+            hint("height", length("height").as_deref());
+        }
     }
     if name == "table" {
         hint("border-spacing", length("cellspacing").as_deref());
@@ -428,6 +443,8 @@ pub fn style_document(doc: &Document, author: &[Stylesheet], media: &MediaContex
     let mut rem = initial.font_size;
     let mut styles: Vec<Option<Arc<ComputedStyle>>> = vec![None; doc.len()];
     let mut generated = HashMap::new();
+    // Which elements are `<svg>` or inside one.
+    let mut drawing = vec![false; doc.len()];
     // Document order visits parents before children.
     for node in doc.descendants(doc.root()) {
         let Some(element) = doc.element(node) else {
@@ -442,7 +459,9 @@ pub fn style_document(doc: &Document, author: &[Stylesheet], media: &MediaContex
             None => continue,
         };
 
-        let hints = hints(doc, node);
+        drawing[node.index()] =
+            element.name == "svg" || parent_node.is_some_and(|p| drawing[p.index()]);
+        let hints = hints(doc, node, drawing[node.index()]);
         let inline = element
             .attr("style")
             .map(parse_declarations)

@@ -12,7 +12,7 @@ use std::{
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
 use oxide_dom::{Document, NodeId};
 use oxide_network::{Client, Purpose, Url};
-use oxide_paint::{Bitmap, Images};
+use oxide_paint::{Bitmap, Images, Rasterize};
 
 /// Most different images loaded for one page.
 pub(crate) const MAX_IMAGES: usize = 200;
@@ -73,8 +73,32 @@ pub(crate) fn requests(doc: &Document, base: &Url) -> Vec<ImageRequest> {
     found
 }
 
-/// Decodes PNG, JPEG, GIF (first frame) and WebP.
+/// An SVG picture, to be drawn at whatever size it is shown.
+struct Drawing(oxide_svg::Scene);
+
+impl Rasterize for Drawing {
+    fn rasterize(&self, width: u32, height: u32) -> Vec<u8> {
+        self.0.rasterize(width, height)
+    }
+
+    fn bytes(&self) -> usize {
+        self.0.bytes()
+    }
+}
+
+pub(crate) fn vector(scene: oxide_svg::Scene) -> Bitmap {
+    let (width, height) = scene.natural();
+    let side = |length: f32| length.ceil().clamp(0.0, MAX_DECODED_SIDE as f32) as u32;
+    Bitmap::vector((side(width), side(height)), Box::new(Drawing(scene)))
+}
+
+/// Decodes PNG, JPEG, GIF (first frame), WebP and SVG.
 pub(crate) fn decode(bytes: &[u8]) -> Result<Bitmap, String> {
+    if oxide_svg::is_svg(bytes) {
+        return oxide_svg::parse(bytes)
+            .map(vector)
+            .ok_or_else(|| "no <svg> element".to_owned());
+    }
     let fail = |e: image::ImageError| e.to_string();
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
@@ -166,7 +190,7 @@ pub(crate) fn fetch_all(
                         }
                         Err(_) => continue,
                     };
-                    kept.fetch_add(bitmap.rgba.len(), Ordering::Relaxed);
+                    kept.fetch_add(bitmap.bytes(), Ordering::Relaxed);
                     if let Ok(mut loaded) = loaded.lock() {
                         loaded.push((index, bitmap));
                     }
@@ -199,7 +223,9 @@ mod tests {
             assert_eq!(bitmap.rgba.len(), 24);
             assert!(bitmap.rgba[0] > 150, "{format:?}");
         }
-        assert!(decode(b"<svg></svg>").is_err());
+        let svg = decode(br#"<?xml version="1.0"?><svg width="3" height="2"/>"#).unwrap();
+        assert_eq!((svg.is_vector(), svg.natural), (true, (3, 2)));
+        assert!(decode(b"<p>not a picture</p>").is_err());
         assert!(decode(&encode(Png, 20, 20)[..30]).is_err());
     }
 

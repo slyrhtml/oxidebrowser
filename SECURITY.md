@@ -31,6 +31,9 @@ never reach privileged browser capabilities.
 - Limits on resource size, nesting depth, attributes, selector length, `var()`
   expansion, queued loads, and image count, dimensions and memory. No scripts
   run.
+- SVG is read by Oxide's HTML parser, not an XML one, so document type entities
+  are never expanded and no other files are read. The shapes, `<use>` repeats,
+  nesting, pixels and drawing work of a picture are all limited.
 - A background image is fetched only when a layout shows a box that uses it,
   under the same rules as other images.
 - Images are decoded by pure-Rust decoders, inside the browser process. A panic

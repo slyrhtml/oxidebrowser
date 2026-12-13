@@ -65,6 +65,19 @@ const HTML: &[&str] = &[
     "漢字",
     "\u{202e}",
     "word ",
+    "<svg viewBox='0 0 9 9'>",
+    "<svg width=1e9 height=0>",
+    "</svg>",
+    "<g transform='scale(1e30) rotate(9'>",
+    "<path d='M0 0 ",
+    "a1 1 0 011 1 ",
+    "C1e38 -1e38 0 0 5 5z ",
+    "<use href=#a x=-1e30/>",
+    "<symbol id=a viewBox='0 0 1 0'>",
+    "<circle id=a r=1e20 fill=url(#a) stroke=red stroke-width=1e9 />",
+    "<rect width=50% height=1e30 rx=9 />",
+    "<linearGradient id=a href=#a><stop offset=2 /><stop offset=-1 />",
+    "stroke-dasharray='1e-9 0' ",
 ];
 
 const CSS: &[&str] = &[
@@ -316,6 +329,7 @@ fn damaged_pages_load_lay_out_and_take_input() {
         include_str!("../../fixtures/forms.html"),
         include_str!("../../fixtures/generated.html"),
         include_str!("../../fixtures/transforms.html"),
+        include_str!("../../fixtures/svg.html"),
         include_str!("../../fixtures/gradients.html"),
         include_str!("../../fixtures/grid.html"),
         include_str!("../../fixtures/tables.html"),
@@ -441,5 +455,30 @@ fn damaged_images_are_dropped_quietly() {
         let data: String = bytes.iter().map(|b| format!("%{b:02x}")).collect();
         let page = Page::from_html(url(), &format!("<img src='data:image/png,{data}'>"));
         engine.load_images(&url(), &page.image_requests(), &|| false);
+    });
+}
+
+#[test]
+fn damaged_vector_pictures_are_drawn_or_dropped() {
+    let picture = include_str!("../../fixtures/logo.svg");
+    on_a_big_stack(move || {
+        run("vector pictures", 150, |random| {
+            let mut bytes = picture.as_bytes().to_vec();
+            if random.chance(3) {
+                bytes = format!("<svg viewBox='0 0 40 40'>{}", text(random, HTML, 80)).into_bytes();
+            }
+            for _ in 0..random.below(8) {
+                random.mutate(&mut bytes, HTML);
+            }
+            let data: String = bytes.iter().map(|b| format!("%{b:02x}")).collect();
+            let source = format!(
+                "<img src='data:image/svg+xml,{data}' width=64>{}",
+                String::from_utf8_lossy(&bytes)
+            );
+            let mut page = Page::from_html(url(), &source);
+            let engine = Engine::new();
+            page.add_images(engine.load_images(&url(), &page.image_requests(), &|| false));
+            exercise(random, page);
+        });
     });
 }
