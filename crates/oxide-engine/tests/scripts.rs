@@ -275,6 +275,7 @@ fn only_classic_scripts_run() {
          <script type=module>document.getElementById('out').textContent = 'module'</script>
          <script type='application/ld+json'>{\"a\": 1}</script>
          <script type='text/template'><p></p></script>
+         <template><script>document.getElementById('out').textContent = 'template'</script></template>
          <script nomodule type='text/JavaScript'>document.getElementById('out').textContent += '1'</script>");
     assert_eq!(text(&page, "out"), "01");
     assert_eq!(page.notes, Vec::<String>::new());

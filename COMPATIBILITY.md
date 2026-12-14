@@ -4,21 +4,22 @@ Status words: **implemented**, **partial**, **planned**, **unsupported**.
 
 | Area | Status |
 |---|---|
-| Document tree | partial: nodes, attributes, mutation, simple queries; no events |
+| Document tree | partial: nodes, attributes, mutation, selector queries |
 | Character encodings | implemented via `encoding_rs`: BOM, HTTP charset, `<meta>` prescan |
 | HTML parsing | partial, see below |
 | CSS parsing and cascade | partial, see below |
 | Layout | partial: block flow, inline text, lists, floats, flexbox, grid, tables, images, SVG, form controls, positioning, overflow; see below |
 | Networking | partial: HTTP/1.1, HTTPS, `file:`, `data:`; no cookies or cache |
 | Forms | partial, see below |
-| JavaScript | unsupported in pages; a subset runs from the command line, see below |
-| Web APIs | unsupported |
+| JavaScript | partial: a subset, off in pages unless turned on, see below |
+| Web APIs | partial: a small DOM, events and timers, see below |
 | Media, DRM | unsupported |
 
 ## JavaScript
 
-Pages run no scripts. `oxide --script file.js` runs script files without a
-window, and they have no `document`, `window` or timers.
+Pages run no scripts unless asked to: start Oxide with `--javascript`, or tick
+"Run JavaScript" in the settings and reload. `oxide --script file.js` runs
+script files without a window, and they have no `document`, `window` or timers.
 
 **The language.** The expressions and statements of ES5 with labels, getters and
 setters, `let` and `const` (each turn of a loop has its own), arrow functions,
@@ -31,7 +32,7 @@ closures, `this`, prototypes, `new`, `instanceof` and exceptions.
 `parseFloat`, `isNaN`, `isFinite` and `console`. These are not complete.
 
 **Missing.** `JSON`, `Date`, `Map`, `Set`, `Promise`, `Symbol`, iterators of
-your own, `eval`, the `Function` constructor and timers. Regular expression
+your own, `eval` and the `Function` constructor. Regular expression
 literals are read, but their patterns are not checked and match nothing. String
 methods take plain text only.
 
@@ -44,8 +45,8 @@ as a `let` name declared twice in a function, are not reported. `arguments` does
 not follow later changes to parameters. Arrays stop at 4,000,000 elements.
 Errors have no `stack`. `localeCompare` compares code units.
 
-**Limits.** A run is stopped after 100 million statements and expressions, or
-when about 256 MB is held. Nothing is garbage collected, so every object a
+**Limits.** A `--script` run is stopped after 100 million statements and
+expressions, or when about 256 MB is held. Nothing is garbage collected, so every object a
 script makes is held until the realm is dropped, and a long loop that makes
 objects ends at that limit. Calls nest up to 5,000 deep, fewer through
 built-ins that call back.
@@ -54,6 +55,50 @@ On 14 December 2026 the parser read 15 of 36 scripts: 7 of 8 popular libraries
 (not Vue) and 8 of 28 scripts from MDN, GitHub, Tailwind, rust-lang.org and
 Wikipedia. Most of the rest are modules or use destructuring or classes. Those
 scripts have only been read, never run. Test262 has not been run.
+
+### In a page
+
+Inline and external classic scripts run in document order after the whole page
+is parsed, then those marked `defer` or `async`, then `DOMContentLoaded` and
+`load`. Modules are skipped, and `nomodule` scripts run.
+
+**What scripts have.** `document` with `getElementById`, `querySelector(All)`,
+`getElementsByTagName` and `ClassName`, `createElement`, `createTextNode`,
+`title`, `body`, `head` and `documentElement`. Nodes can be walked, added, moved,
+removed and cloned. Elements have `textContent`, `innerHTML`, `outerHTML`,
+attributes, `classList`, `style`, `matches`, `closest`, `click()`, `value`,
+`checked` and the common reflected properties. There are `setTimeout`,
+`setInterval`, `requestAnimationFrame`, `innerWidth`, `innerHeight`, `location`,
+`navigator`, `alert`, and a `localStorage` that lasts as long as the page.
+
+**Events.** `click`, `input`, `change`, `submit`, `keydown`,
+`DOMContentLoaded`, `load` and events a script makes itself, with capture,
+bubbling, `preventDefault` and `stopPropagation`, through `addEventListener` or
+`on...` properties and attributes. `keydown` is sent only to a focused form
+control, and only for keys that act on it (Enter, Backspace, the arrows and the
+like), not for typed characters. There are no mouse movement, focus, scroll,
+resize, `keyup` or `keypress` events.
+
+**Missing or different.**
+
+- Scripts cannot load anything (no `fetch` or `XMLHttpRequest`), go to another
+  address, submit a form themselves, or keep cookies. `confirm` answers no and
+  `prompt` nothing.
+- No `document.write`.
+- Lists of nodes are arrays of what was there when asked, not live collections.
+- Scripts, images and linked stylesheets that a script adds are not loaded.
+  `<style>` elements it adds or changes do apply.
+- `<noscript>` content is shown even when scripts run.
+
+**Limits.** At most 64 scripts and 4 MB of script a page, external ones up to
+2 MB each. A script is stopped after 20 million
+statements and expressions while loading, and a handler or round of timers
+after 5 million; a page stopped three times gets no more. A page may hold 128 MB and add 100,000 nodes. With nothing collected, a
+page left open with busy timers will in time reach the memory limit. Timers of
+tabs that are not shown wait until they are. Handlers run on the window's own
+thread, so a slow one freezes it until it ends or is stopped.
+
+This has been tried on Oxide's own test pages, not on real sites.
 
 ## HTML parser
 
@@ -237,11 +282,11 @@ Missing:
   `autofocus`.
 - Keeping what was typed when going back or reloading. A posted form is not sent
   again; going back or reloading fetches its address with GET.
-- Buttons that only a script would act on say so.
+- With JavaScript off, buttons that only a script would act on say so.
 
 ## Networking
 
 GET, and POST for forms. Redirects, gzip, 30 second timeout, 10 MiB per resource, 32
 stylesheets per page. Web pages cannot link to or load `file:` URLs, and HTTPS
-pages cannot load HTTP stylesheets or images, or send forms to HTTP. No cookies, caching, HTTP/2, HTTP/3, CORS
+pages cannot load HTTP stylesheets, scripts or images, or send forms to HTTP. No cookies, caching, HTTP/2, HTTP/3, CORS
 or CSP.

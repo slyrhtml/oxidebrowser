@@ -96,6 +96,11 @@ fn collect(document: &Document) -> Vec<Source> {
         if element.name != "script" || !is_classic(element.attr("type")) {
             continue;
         }
+        // What is in these is not part of the page.
+        let inert = |n| matches!(document.tag(n), Some("template" | "noscript"));
+        if document.ancestors(node).any(inert) {
+            continue;
+        }
         match element.attr("src") {
             Some(src) if element.attr("defer").is_some() || element.attr("async").is_some() => {
                 later.push(Source::External(src.to_owned()));

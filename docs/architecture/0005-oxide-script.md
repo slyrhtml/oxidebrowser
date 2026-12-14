@@ -4,8 +4,8 @@ Status: accepted.
 
 Oxide runs no one else's JavaScript engine ([ADR 0001](0001-independent-engine.md)),
 so it writes its own, in the `oxide-script` crate. The crate has no
-dependencies and knows nothing of pages; the engine will give scripts their
-access to documents.
+dependencies and knows nothing of pages; the engine gives scripts their access
+to documents ([ADR 0006](0006-dom-for-scripts.md)).
 
 - The parser is written by hand, by recursive descent, and pulls tokens from
   the lexer as it needs them. Only the parser knows whether a `/` divides or

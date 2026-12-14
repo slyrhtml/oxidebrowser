@@ -11,6 +11,7 @@ for sensitive browsing**.
 cargo run --release -p oxide-desktop                      # open the browser
 cargo run --release -p oxide-desktop -- tests/fixtures/index.html example.com
 cargo run --release -p oxide-desktop -- --screenshot shot.png example.com
+cargo run --release -p oxide-desktop -- --javascript tests/fixtures/script.html
 cargo run --release -p oxide-desktop -- --script hello.js    # run a script file
 cargo test --workspace
 ```
@@ -31,10 +32,13 @@ cargo test --workspace
 - Forms: text fields, checkboxes, radio buttons, selects and buttons, sent by
   GET or POST
 - Links, fragment links, scrolling by wheel, keyboard and scrollbar
+- Experimental and off by default: page scripts, run by Oxide's own
+  interpreter, with a small DOM, events and timers
 
 ## What does not
 
-No JavaScript in pages, cookies (so signing
+JavaScript covers too little of the language and the web's APIs for most sites,
+so it is off unless asked for. There are no cookies (so signing
 in does not work), persistence, find in page, or process isolation. Pages that
 depend on these look wrong or do not work. There is no search engine: type a full address. Some sites refuse
 unfamiliar browsers. See [COMPATIBILITY.md](COMPATIBILITY.md).

@@ -31,10 +31,13 @@ incremental layout and coverage-guided fuzzing.
 ## Phase 4
 
 Done: a lexer, parser and tree-walking interpreter for a subset of JavaScript,
-with the everyday built-in objects and limits on time, memory and recursion,
-run by `oxide --script` ([COMPATIBILITY.md](COMPATIBILITY.md#javascript)).
+with the everyday built-in objects and limits on time, memory and recursion, run
+by `oxide --script`; and, when turned on, page scripts with a small DOM, events,
+timers and redrawing ([COMPATIBILITY.md](COMPATIBILITY.md#javascript)). Test
+pages change their content through JavaScript, and a failing script does not
+take the browser down.
 
-Not done: DOM bindings, running a page's scripts, events, timers, redrawing
-after a script changes the page, `JSON`, regular expression matching, garbage
-collection, Test262, and reading classes, destructuring, `async`, generators
-and modules.
+Not done: `JSON`, regular expression matching, garbage collection, Test262,
+reading classes, destructuring, `async`, generators and modules, loading data
+from scripts, navigation from scripts, and trying real sites.
+

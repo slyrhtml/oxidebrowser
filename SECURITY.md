@@ -29,8 +29,15 @@ never reach privileged browser capabilities.
 - Passwords are masked on screen. They stay in ordinary memory, and nothing is
   saved.
 - Limits on resource size, nesting depth, attributes, selector length, `var()`
-  expansion, queued loads, and image count, dimensions and memory. Pages run no
-  scripts.
+  expansion, queued loads, and image count, dimensions and memory.
+- Pages run no scripts unless the user turns them on.
+- With scripts on (`--javascript` or the setting), a page's code runs in the
+  interpreter, inside the browser process, with no sandbox. It is given its own
+  document and forms and no way to reach files or the network. Time, memory,
+  recursion, nodes and tree depth are limited, and a panic in the interpreter is
+  caught. Content Security Policy is **not** honoured, so injected script that a
+  policy would block does run. Do not turn scripts on for a page you would not
+  trust.
 - `oxide --script` runs a file you name. A script can only compute and write to
   the console: it is given no access to files or the network. Its steps, memory,
   recursion, string and array sizes are limited. The limits are not a sandbox

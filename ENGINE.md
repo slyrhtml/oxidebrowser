@@ -66,6 +66,14 @@ incremental: every change redoes the whole document.
 
 ## Script
 
-Pages run no scripts yet. `oxide-script` runs a subset of JavaScript but is not
-connected to the engine. `<script>` is parsed and ignored, and `<noscript>`
-content is shown.
+A page asked to run its scripts gets one `oxide-script` realm for as long as it
+lives ([ADR 0006](docs/architecture/0006-dom-for-scripts.md)). Scripts run on
+the loading thread before the first layout, and handlers and timers later on the
+window's thread. While one runs, it holds the document and the forms. If the
+document changed, computed styles are dropped, `<style>` elements are read
+again and the page is laid out anew.
+
+Nodes that a script listens to are marked, and marked ones are hit targets
+alongside links and controls, so pages without listeners pay nothing extra. A
+click is told to scripts first; unless one calls `preventDefault`, the link or
+control around the node acts as usual.
