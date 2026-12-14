@@ -21,7 +21,9 @@ mod table;
 use std::{collections::HashMap, sync::Arc};
 
 use oxide_dom::{Document, NodeId, forms::FormState};
-use oxide_style::{Color, ComputedStyle, Decoration, FontFamily, PseudoElement, StyleTree};
+use oxide_style::{
+    Color, ComputedStyle, ContainerSizes, Decoration, FontFamily, PseudoElement, StyleTree,
+};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Rect {
@@ -206,6 +208,9 @@ pub struct Layout {
     pub root: Option<BoxFragment>,
     /// Vertical position of each element that has an `id` or `<a name>`.
     pub anchors: Vec<(NodeId, f32)>,
+    /// The content size of each query container, for computing styles again.
+    /// Height is zero where only the width can be asked about.
+    pub containers: ContainerSizes,
 }
 
 /// Lays a styled document out in a viewport of the given size.
@@ -218,14 +223,20 @@ pub fn layout(
     measurer: &mut dyn TextMeasurer,
 ) -> Layout {
     let mut anchors = Vec::new();
+    let mut containers = ContainerSizes::new();
     let tree = boxes::build(doc, styles, images, forms);
     let root = tree.as_ref().map(|tree| {
         let viewport = (viewport.0.max(1.0), viewport.1.max(1.0));
-        let mut root = block::Context::new(measurer, &mut anchors, viewport).root(tree);
+        let mut root =
+            block::Context::new(measurer, &mut anchors, &mut containers, viewport).root(tree);
         root.transform();
         root
     });
-    Layout { root, anchors }
+    Layout {
+        root,
+        anchors,
+        containers,
+    }
 }
 
 #[cfg(test)]

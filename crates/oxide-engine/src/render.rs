@@ -10,7 +10,7 @@ use oxide_dom::{Document, NodeId, forms::FormState};
 use oxide_layout::{Rect, TextMeasurer};
 use oxide_network::Url;
 use oxide_paint::{Bitmap, DisplayList, Images, ScrollOffsets};
-use oxide_style::StyleTree;
+use oxide_style::{ContainerSizes, StyleTree};
 
 use crate::images;
 
@@ -19,9 +19,13 @@ const MAX_DRAWINGS: usize = 1000;
 /// Memory the shapes of a page's `<svg>` elements may take.
 const MAX_DRAWING_BYTES: usize = 64 * 1024 * 1024;
 
+/// Most times one page is styled and laid out to answer `@container`. Each
+/// level of containers inside containers takes one.
+const MAX_PASSES: usize = 4;
+
 /// The styles last computed for a page, what they were computed for, and the
 /// `<svg>` pictures that look as those styles say.
-pub(crate) type StyleCache = Arc<Mutex<Option<(MediaContext, Styled)>>>;
+pub(crate) type StyleCache = Arc<Mutex<Option<(MediaContext, ContainerSizes, Styled)>>>;
 pub(crate) type Styled = (Arc<StyleTree>, Arc<Images>);
 
 /// What a page is made of at one moment, ready to be laid out.
@@ -124,23 +128,36 @@ impl Rendered {
 }
 
 impl Snapshot {
-    /// Styles depend only on the document, its stylesheets and the media, so
-    /// typing in a form or an image arriving does not compute them again.
-    fn styles(&self, media: &MediaContext) -> Styled {
+    /// Styles depend only on the document, its stylesheets, the media and the
+    /// sizes of containers, so typing in a form or an image arriving does not
+    /// compute them again unless it moves a container's edges.
+    fn styles(&self, media: &MediaContext, sizes: &ContainerSizes) -> Styled {
         let mut cache = self.styles.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((computed_for, styles)) = cache.as_ref()
+        if let Some((computed_for, within, styles)) = cache.as_ref()
             && computed_for == media
+            && within == sizes
         {
             return styles.clone();
         }
-        let styles = Arc::new(oxide_style::style_document(
+        let styles = Arc::new(oxide_style::style_contained(
             &self.document,
             &self.sheets,
             media,
+            sizes,
         ));
         let styled = (styles.clone(), Arc::new(drawings(&self.document, &styles)));
-        *cache = Some((*media, styled.clone()));
+        *cache = Some((*media, sizes.clone(), styled.clone()));
         styled
+    }
+
+    /// The container sizes the last styles for this media were computed with,
+    /// which are the best guess at what they are now.
+    fn last_sizes(&self, media: &MediaContext) -> ContainerSizes {
+        let cache = self.styles.lock().unwrap_or_else(PoisonError::into_inner);
+        match cache.as_ref() {
+            Some((computed_for, sizes, _)) if computed_for == media => sizes.clone(),
+            _ => ContainerSizes::new(),
+        }
     }
 
     fn resolve(&self, node: NodeId) -> Option<Url> {
@@ -151,22 +168,34 @@ impl Snapshot {
     }
 
     pub fn render(&self, media: &MediaContext, measurer: &mut dyn TextMeasurer) -> Rendered {
-        let (styles, drawings) = self.styles(media);
         let viewport = (media.width, media.height);
-        let mut images = self.images.clone();
-        images.extend(drawings.iter().map(|(&node, d)| (node, d.clone())));
-        let sizes = images
-            .iter()
-            .map(|(&node, image)| (node, (image.natural.0 as f32, image.natural.1 as f32)))
-            .collect();
-        let layout = oxide_layout::layout(
-            &self.document,
-            &styles,
-            viewport,
-            &sizes,
-            &self.forms,
-            measurer,
-        );
+        // Which container queries pass is only known after laying out, and
+        // passing them changes the layout, so go round until it settles.
+        let mut within = self.last_sizes(media);
+        let mut pass = 1;
+        let (styles, images, layout) = loop {
+            let (styles, drawings) = self.styles(media, &within);
+            let mut images = self.images.clone();
+            images.extend(drawings.iter().map(|(&node, d)| (node, d.clone())));
+            let sizes = images
+                .iter()
+                .map(|(&node, image)| (node, (image.natural.0 as f32, image.natural.1 as f32)))
+                .collect();
+            let mut layout = oxide_layout::layout(
+                &self.document,
+                &styles,
+                viewport,
+                &sizes,
+                &self.forms,
+                measurer,
+            );
+            let found = std::mem::take(&mut layout.containers);
+            if pass == MAX_PASSES || !styles.asks_about_containers() || found == within {
+                break (styles, images, layout);
+            }
+            within = found;
+            pass += 1;
+        };
         // Which background images a page shows is only known once it is
         // styled and laid out, so painting is what asks for them.
         let mut wanted = Vec::new();

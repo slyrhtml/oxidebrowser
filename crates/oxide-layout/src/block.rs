@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 
 use oxide_dom::NodeId;
-use oxide_style::{Clear, ComputedStyle, Edges, Float, Length, Position};
+use oxide_style::{
+    Clear, ComputedStyle, ContainerSizes, ContainerType, Edges, Float, Length, Position,
+};
 
 use crate::{
     BoxFragment, Content, Font, Rect, TextMeasurer, TextRun,
@@ -123,6 +125,7 @@ pub(crate) type ProbeKey = (*const LayoutBox, u32, u32, Option<u32>);
 pub(crate) struct Context<'a, 't> {
     pub measurer: &'a mut dyn TextMeasurer,
     pub anchors: &'a mut Vec<(NodeId, f32)>,
+    pub containers: &'a mut ContainerSizes,
     pub viewport: (f32, f32),
     /// Positioned boxes waiting for their containing block to know its size,
     /// the innermost containing block last.
@@ -141,11 +144,13 @@ impl<'a, 't> Context<'a, 't> {
     pub(crate) fn new(
         measurer: &'a mut dyn TextMeasurer,
         anchors: &'a mut Vec<(NodeId, f32)>,
+        containers: &'a mut ContainerSizes,
         viewport: (f32, f32),
     ) -> Self {
         Self {
             measurer,
             anchors,
+            containers,
             viewport,
             pending: Vec::new(),
             fixed: Vec::new(),
@@ -392,7 +397,23 @@ impl<'a, 't> Context<'a, 't> {
                 .map_or(content_height, |b| content_height.max(b - content_y)),
             None => content_height,
         };
-        let height = limit(declared_height.unwrap_or(content_height));
+        // A size container is as tall as it would be with nothing in it.
+        let asked_for = match style.container_type {
+            ContainerType::Size => 0.0,
+            _ => content_height,
+        };
+        let height = limit(declared_height.unwrap_or(asked_for));
+        if let Some(id) = node.node
+            && !self.measuring
+            && style.container_type != ContainerType::Normal
+        {
+            // The last time a box is laid out is where it stays.
+            let asked_height = match style.container_type {
+                ContainerType::Size => height,
+                _ => 0.0,
+            };
+            self.containers.insert(id, (width, asked_height));
+        }
         let content = match (content, node.control) {
             (Content::Lines(mut lines), Some(control)) => {
                 let area = Rect {

@@ -23,7 +23,7 @@ changed, random-input tests of the parsers and layout, `calc()`, `min()`,
 `::before` and `::after`, `text-indent`, transforms that move or hide boxes, SVG
 shapes and gradients, `@supports`, cascade layers, range media queries, logical
 properties, whole selectors in `:is()`, `:where()` and `:not()`,
-`display: contents`, CSS nesting and `:has()`.
+`display: contents`, CSS nesting, `:has()` and size container queries.
 
 Not done: transforms that turn or resize, SVG text, clipping and masks,
-container queries, incremental layout and coverage-guided fuzzing.
+incremental layout and coverage-guided fuzzing.

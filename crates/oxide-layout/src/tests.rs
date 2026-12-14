@@ -779,3 +779,27 @@ fn the_root_element_always_has_a_box() {
     let result = run("html { display: contents }", "<p id=a>x</p>");
     assert_eq!(rect(&result, "a").width, 400.0);
 }
+
+#[test]
+fn a_query_container_is_not_sized_by_what_is_in_it() {
+    let result = run(
+        "div { padding: 2px }
+         #a { float: left; container-type: inline-size }
+         #b { clear: left; container-type: size }
+         #c { clear: left; container-type: inline-size }
+         p { margin: 10px 0 }",
+        "<div id=a><p>wide words</p></div><div id=b><p>tall</p></div>\
+         <div id=c><p id=p>in</p></div>",
+    );
+    // Only the padding is asked for across.
+    assert_eq!(rect(&result, "a").width, 4.0);
+    // And down, for one whose height can be asked about too.
+    assert_eq!(rect(&result, "b").height, 4.0);
+    // An inline-size container still grows to its content, margins and all.
+    assert_eq!(rect(&result, "c").height, 34.0);
+    assert_eq!(rect(&result, "p").y - rect(&result, "c").y, 12.0);
+    let sizes: Vec<(f32, f32)> = ["a", "b", "c"]
+        .map(|id| result.1.containers[&result.0.element_by_id(id).unwrap()])
+        .into();
+    assert_eq!(sizes, [(0.0, 0.0), (396.0, 0.0), (396.0, 0.0)]);
+}

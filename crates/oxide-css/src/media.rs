@@ -2,6 +2,7 @@
 
 use crate::{
     condition::{self, Condition},
+    container::ContainerSize,
     selector::{split_commas, trim},
     tokenizer::Token,
 };
@@ -40,13 +41,27 @@ struct Query {
     condition: Option<Condition<Feature>>,
 }
 
+/// A length in a query, whose `em` and `rem` are not known until it is asked.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Amount {
+    px: f32,
+    em: f32,
+    rem: f32,
+}
+
+impl Amount {
+    fn pixels(self, em: f32, rem: f32) -> f32 {
+        self.px + self.em * em + self.rem * rem
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Feature {
+pub(crate) enum Feature {
     /// The viewport's width, or its height, against a length.
     Size {
         height: bool,
         compare: Compare,
-        length: f32,
+        length: Amount,
     },
     Portrait(bool),
     Dark(bool),
@@ -56,7 +71,7 @@ enum Feature {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Compare {
+pub(crate) enum Compare {
     Less,
     AtMost,
     Equal,
@@ -65,6 +80,16 @@ enum Compare {
 }
 
 impl Compare {
+    fn holds(self, size: f32, length: f32) -> bool {
+        match self {
+            Compare::Less => size < length,
+            Compare::AtMost => size <= length,
+            Compare::Equal => size == length,
+            Compare::AtLeast => size >= length,
+            Compare::More => size > length,
+        }
+    }
+
     /// The same comparison with its sides swapped.
     fn flipped(self) -> Self {
         match self {
@@ -119,18 +144,34 @@ impl Feature {
                 } else {
                     context.width
                 };
-                match compare {
-                    Compare::Less => size < length,
-                    Compare::AtMost => size <= length,
-                    Compare::Equal => size == length,
-                    Compare::AtLeast => size >= length,
-                    Compare::More => size > length,
-                }
+                // In a media query, both are the initial font size.
+                compare.holds(size, length.pixels(16.0, 16.0))
             }
             Feature::Portrait(p) => (context.height >= context.width) == p,
             Feature::Dark(d) => context.dark == d,
             Feature::ReducedMotion(r) => context.reduced_motion == r,
             Feature::Fixed(value) => value,
+        }
+    }
+
+    /// The answer about a container, for the features that are about size.
+    pub(crate) fn holds_of(&self, container: &ContainerSize) -> bool {
+        match *self {
+            Feature::Size {
+                height,
+                compare,
+                length,
+            } => {
+                let size = if height {
+                    container.height
+                } else {
+                    container.width
+                };
+                let length = length.pixels(container.font_size, container.root_font_size);
+                compare.holds(size, length)
+            }
+            Feature::Portrait(p) => (container.height >= container.width) == p,
+            _ => false,
         }
     }
 }
@@ -170,7 +211,7 @@ fn query(tokens: &[Token]) -> Query {
 }
 
 /// A feature as it is written between brackets.
-fn leaf(function: Option<&str>, tokens: &[Token]) -> Condition<Feature> {
+pub(crate) fn leaf(function: Option<&str>, tokens: &[Token]) -> Condition<Feature> {
     if function.is_some() {
         return Condition::Unknown;
     }
@@ -292,35 +333,42 @@ fn range(tokens: &[Token]) -> Condition<Feature> {
 }
 
 /// A length, or a `calc()` that adds and subtracts them.
-fn length(tokens: &[Token]) -> Option<f32> {
-    let pixels = |token: &Token| match token {
-        Token::Dimension(n, unit) if unit.eq_ignore_ascii_case("px") => Some(*n),
-        Token::Dimension(n, unit)
-            if unit.eq_ignore_ascii_case("em") || unit.eq_ignore_ascii_case("rem") =>
-        {
-            Some(n * 16.0)
+fn length(tokens: &[Token]) -> Option<Amount> {
+    let amount = |token: &Token| {
+        let mut out = Amount::default();
+        match token {
+            Token::Dimension(n, unit) => match unit.as_str() {
+                "px" => out.px = *n,
+                "em" => out.em = *n,
+                "rem" => out.rem = *n,
+                _ => return None,
+            },
+            _ => return None,
         }
-        _ => None,
+        Some(out)
     };
     match tokens {
-        [Token::Number(n)] if *n == 0.0 => Some(0.0),
+        [Token::Number(n)] if *n == 0.0 => Some(Amount::default()),
         [Token::Function(name), sum @ .., Token::RightParen]
             if name.eq_ignore_ascii_case("calc") =>
         {
-            let (mut total, mut sign) = (0.0, 1.0);
+            let (mut total, mut sign) = (Amount::default(), 1.0);
             for token in sum {
                 match token {
                     Token::Delim('+') => {}
                     Token::Delim('-') => sign = -1.0,
                     _ => {
-                        total += sign * pixels(token)?;
+                        let next = amount(token)?;
+                        total.px += sign * next.px;
+                        total.em += sign * next.em;
+                        total.rem += sign * next.rem;
                         sign = 1.0;
                     }
                 }
             }
             Some(total)
         }
-        [token] => pixels(token),
+        [token] => amount(token),
         _ => None,
     }
 }

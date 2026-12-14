@@ -299,6 +299,17 @@ impl Default for Border {
     }
 }
 
+/// `container-type`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ContainerType {
+    #[default]
+    Normal,
+    /// The width can be asked about.
+    InlineSize,
+    /// The width and the height can.
+    Size,
+}
+
 /// Custom properties in effect on an element, shared with descendants that add
 /// none of their own.
 pub type CustomProperties = Arc<std::collections::HashMap<String, Vec<oxide_css::Token>>>;
@@ -367,6 +378,11 @@ pub struct ComputedStyle {
     pub vertical_align: VerticalAlign,
     /// True when `opacity` is zero. Partial opacity is not supported.
     pub transparent: bool,
+    /// Whether `@container` can ask about the size of this box, which then
+    /// does not depend on what is inside.
+    pub container_type: ContainerType,
+    /// The names `@container` can ask for it by.
+    pub container_names: Option<Arc<[String]>>,
 }
 
 impl ComputedStyle {
@@ -417,6 +433,8 @@ impl ComputedStyle {
             border_collapse: false,
             border_spacing: (0.0, 0.0),
             transparent: false,
+            container_type: ContainerType::Normal,
+            container_names: None,
         }
     }
 
@@ -482,6 +500,7 @@ impl ComputedStyle {
     pub fn establishes_context(&self) -> bool {
         self.out_of_flow()
             || self.clips()
+            || self.container_type != ContainerType::Normal
             || self.float != Float::None
             || self.display.is_atomic()
             || self.display.is_flex()

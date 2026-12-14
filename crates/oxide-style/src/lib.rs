@@ -21,16 +21,16 @@ use std::{
 };
 
 use oxide_css::{
-    Declaration, MediaContext, PseudoClass, Rule, Selector, Stylesheet, Support, Token,
-    parse_declarations,
+    ContainerQuery, ContainerSize, Declaration, MediaContext, PseudoClass, Rule, Selector,
+    Stylesheet, Support, Token, parse_declarations,
 };
 use oxide_dom::{Document, NodeData, NodeId};
 
 pub use background::{Background, BackgroundImage, BackgroundLayer, BackgroundSize};
 pub use computed::{
-    Align, Border, Clear, ComputedStyle, CustomProperties, Decoration, Display, Distribution,
-    Edges, FlexDirection, FlexStyle, FlexWrap, Float, FontFamily, LineHeight, ListStyle, Overflow,
-    Position, TextAlign, TextTransform, VerticalAlign, WhiteSpace,
+    Align, Border, Clear, ComputedStyle, ContainerType, CustomProperties, Decoration, Display,
+    Distribution, Edges, FlexDirection, FlexStyle, FlexWrap, Float, FontFamily, LineHeight,
+    ListStyle, Overflow, Position, TextAlign, TextTransform, VerticalAlign, WhiteSpace,
 };
 pub use generated::Generated;
 pub use gradient::{Direction, Extent, Gradient, GradientShape, Stop};
@@ -65,11 +65,19 @@ const MAX_SUBSTITUTED: usize = 4096;
 
 /// Computed styles for every element attached to a document.
 pub struct StyleTree {
+    /// Whether any rule waits on the size of a container.
+    asks_about_containers: bool,
     styles: Vec<Option<Arc<ComputedStyle>>>,
     generated: HashMap<(NodeId, PseudoElement), Generated>,
 }
 
 impl StyleTree {
+    /// Whether the styles depend on the sizes given for containers, so that a
+    /// layout which finds other sizes calls for computing them again.
+    pub fn asks_about_containers(&self) -> bool {
+        self.asks_about_containers
+    }
+
     /// `None` for non-elements and elements inside `display: none`.
     pub fn get(&self, node: NodeId) -> Option<&Arc<ComputedStyle>> {
         self.styles.get(node.index())?.as_ref()
@@ -96,6 +104,7 @@ enum Level {
 struct Candidate<'a> {
     selector: &'a Selector,
     declarations: &'a [Declaration],
+    containers: &'a [Arc<ContainerQuery>],
     user_agent: bool,
     /// The rank of the rule's cascade layer.
     layer: u32,
@@ -157,6 +166,7 @@ impl<'a> RuleIndex<'a> {
                 list.push(Candidate {
                     selector,
                     declarations: &rule.declarations,
+                    containers: &rule.containers,
                     user_agent,
                     layer,
                     order: self.count,
@@ -174,6 +184,7 @@ impl<'a> RuleIndex<'a> {
         node: NodeId,
         hints: &'b [Declaration],
         inline: &'b [Declaration],
+        contained: &dyn Fn(&[Arc<ContainerQuery>]) -> bool,
     ) -> Vec<&'b Declaration>
     where
         'a: 'b,
@@ -204,7 +215,7 @@ impl<'a> RuleIndex<'a> {
             .chain(Some(&self.other))
             .flatten();
         for candidate in candidates {
-            if !matcher.matches(node, candidate.selector) {
+            if !matcher.matches(node, candidate.selector) || !contained(candidate.containers) {
                 continue;
             }
             for declaration in candidate.declarations {
@@ -492,6 +503,63 @@ fn needs_a_box(tag: &str) -> bool {
 /// Computes the style of every rendered element. `author` sheets are in
 /// document order.
 pub fn style_document(doc: &Document, author: &[Stylesheet], media: &MediaContext) -> StyleTree {
+    style_contained(doc, author, media, &ContainerSizes::new())
+}
+
+/// The width and height of the content box of each query container, as a
+/// layout found them.
+pub type ContainerSizes = HashMap<NodeId, (f32, f32)>;
+
+/// Whether the queries around a rule pass. `first` is the nearest element that
+/// could be the container asked.
+fn queries_pass(
+    queries: &[Arc<ContainerQuery>],
+    first: Option<NodeId>,
+    doc: &Document,
+    styles: &[Option<Arc<ComputedStyle>>],
+    sizes: &ContainerSizes,
+    root_font_size: f32,
+) -> bool {
+    queries.iter().all(|query| {
+        let answers = |node: NodeId| {
+            let style = styles[node.index()].as_ref()?;
+            let kind_will_do = match style.container_type {
+                _ if !query.needs_size() => true,
+                ContainerType::Size => true,
+                ContainerType::InlineSize => !query.needs_height(),
+                ContainerType::Normal => false,
+            };
+            let named = query.name.as_ref().is_none_or(|wanted| {
+                let names = style.container_names.as_deref().unwrap_or_default();
+                names.contains(wanted)
+            });
+            (kind_will_do && named).then_some((node, style.font_size))
+        };
+        let container = std::iter::successors(first, |&n| doc.parent(n)).find_map(answers);
+        container.is_some_and(|(node, font_size)| {
+            if !query.needs_size() {
+                return true;
+            }
+            // Not yet laid out, or with no box to measure.
+            sizes.get(&node).is_some_and(|&(width, height)| {
+                query.matches(&ContainerSize {
+                    width,
+                    height,
+                    font_size,
+                    root_font_size,
+                })
+            })
+        })
+    })
+}
+
+/// [`style_document`], with the containers known to be of these sizes.
+pub fn style_contained(
+    doc: &Document,
+    author: &[Stylesheet],
+    media: &MediaContext,
+    sizes: &ContainerSizes,
+) -> StyleTree {
     let has_doctype = doc.children(doc.root()).iter().any(
         |&n| matches!(doc.data(n), NodeData::Doctype { name } if name.eq_ignore_ascii_case("html")),
     );
@@ -542,7 +610,13 @@ pub fn style_document(doc: &Document, author: &[Stylesheet], media: &MediaContex
             .attr("style")
             .map(parse_declarations)
             .unwrap_or_default();
-        let ordered = index.cascade(&matcher, node, &hints, &inline);
+        let asked = |first| {
+            let styles = &styles;
+            move |queries: &[Arc<ContainerQuery>]| {
+                queries_pass(queries, first, doc, styles, sizes, rem)
+            }
+        };
+        let ordered = index.cascade(&matcher, node, &hints, &inline, &asked(parent_node));
 
         let context = Context {
             parent: &parent,
@@ -567,11 +641,16 @@ pub fn style_document(doc: &Document, author: &[Stylesheet], media: &MediaContex
             continue;
         }
         let style = Arc::new(style);
+        // Stored first, as the element can be the container of its own parts.
+        styles[node.index()] = Some(style.clone());
         for (which, index) in &pseudo {
             if index.count == 0 {
                 continue;
             }
-            let ordered = index.cascade(&matcher, node, &[], &[]);
+            let contained = |queries: &[Arc<ContainerQuery>]| {
+                queries_pass(queries, Some(node), doc, &styles, sizes, rem)
+            };
+            let ordered = index.cascade(&matcher, node, &[], &[], &contained);
             if !ordered.iter().any(|d| d.name == "content") {
                 continue;
             }
@@ -588,9 +667,15 @@ pub fn style_document(doc: &Document, author: &[Stylesheet], media: &MediaContex
                 generated.insert((node, *which), Generated { style, text });
             }
         }
-        styles[node.index()] = Some(style);
     }
-    StyleTree { styles, generated }
+    let asks_about_containers = author
+        .iter()
+        .any(|sheet| sheet.rules.iter().any(|r| !r.containers.is_empty()));
+    StyleTree {
+        asks_about_containers,
+        styles,
+        generated,
+    }
 }
 
 #[cfg(test)]

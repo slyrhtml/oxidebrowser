@@ -129,6 +129,27 @@ pub(crate) fn expand(name: &str, value: &[Token]) -> Vec<(String, Vec<Token>)> {
                     .collect()
             })
         }
+        "container" if global => ["container-name", "container-type"]
+            .map(|longhand| (longhand.to_owned(), value.to_vec()))
+            .into(),
+        // `names / type`, the type being `normal` if not given.
+        "container" => {
+            let mut sides = value.splitn(2, |t| *t == Token::Delim('/'));
+            let names = components(sides.next().unwrap_or_default()).join(&Token::Whitespace);
+            let kind = match sides.next().map(components).as_deref() {
+                None => vec![Token::Ident("normal".to_owned())],
+                Some([kind]) => kind.to_vec(),
+                Some(_) => return Vec::new(),
+            };
+            // One wrong half spoils the whole declaration.
+            if !matches!(
+                keyword(&kind).as_deref(),
+                Some("normal" | "inline-size" | "size")
+            ) {
+                return Vec::new();
+            }
+            vec![one("container-name", &names), one("container-type", &kind)]
+        }
         "overflow" => match parts[..] {
             [_] => vec![one("overflow-x", value), one("overflow-y", value)],
             [x, y] => vec![one("overflow-x", x), one("overflow-y", y)],
@@ -475,6 +496,8 @@ fn copy(name: &str, from: &ComputedStyle, to: &mut ComputedStyle) {
         "min-height" => to.min_height = from.min_height,
         "max-height" => to.max_height = from.max_height,
         "position" => to.position = from.position,
+        "container-type" => to.container_type = from.container_type,
+        "container-name" => to.container_names.clone_from(&from.container_names),
         "float" => to.float = from.float,
         "mask-image" => to.masked = from.masked,
         "vertical-align" => to.vertical_align = from.vertical_align,
@@ -886,6 +909,28 @@ fn set(style: &mut ComputedStyle, name: &str, value: &[Token], context: Context<
                 "none" => Clear::None,
                 _ => return None,
             }
+        }
+        "container-type" => {
+            style.container_type = match word? {
+                "normal" => ContainerType::Normal,
+                "inline-size" => ContainerType::InlineSize,
+                "size" => ContainerType::Size,
+                _ => return None,
+            }
+        }
+        "container-name" => {
+            let names = parts
+                .iter()
+                .map(|part| match part {
+                    [Token::Ident(name)] => Some(name.clone()),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()?;
+            if names.is_empty() {
+                return None;
+            }
+            let none = names.len() == 1 && names[0].eq_ignore_ascii_case("none");
+            style.container_names = (!none).then(|| names.into());
         }
         "position" => {
             style.position = match word? {

@@ -16,9 +16,9 @@ let rendered = page.render(&media, &mut fonts);
 `page.snapshot()` gives a copy that can be rendered on another thread.
 
 This is an early interface and will change. Styles are computed again only when
-the viewport or media settings change, not after form input or when images
-arrive. Layout and painting are not incremental: every change redoes the whole
-document.
+the viewport or media settings change, or a query container changes size, not
+otherwise after form input or when images arrive. Layout and painting are not
+incremental: every change redoes the whole document.
 
 ## Pipeline
 
@@ -27,7 +27,9 @@ document.
 3. **Stylesheets** (`oxide-css`): user agent, `<style>`, `<link>`, `style=""`.
 4. **Style** (`oxide-style`): matching and cascade, one computed style per
    element.
-5. **Layout** (`oxide-layout`): box tree, block and inline formatting.
+5. **Layout** (`oxide-layout`): box tree, block and inline formatting. On pages
+   with `@container` rules, steps 4 and 5 repeat until container sizes stop
+   changing, at most four times.
 6. **Paint** (`oxide-paint`): a flat display list in painting order. SVG
    pictures (`oxide-svg`) become pixels here, at the size they are shown.
 7. **Draw** (`oxide-gpu`): instanced quads and a glyph atlas, clipped to the

@@ -7,6 +7,7 @@ use std::sync::{
 
 use crate::{
     condition::{self, Condition},
+    container::ContainerQuery,
     media::MediaList,
     selector::{Selector, split_commas, trim},
     tokenizer::{Token, tokenize},
@@ -33,6 +34,9 @@ pub struct Rule {
     pub media: Vec<Arc<MediaList>>,
     /// Enclosing `@supports` conditions; all of them must hold.
     pub supports: Vec<Arc<Condition<Support>>>,
+    /// Enclosing `@container` queries; all of them must pass, for whoever
+    /// computes styles to say.
+    pub containers: Vec<Arc<ContainerQuery>>,
     /// The cascade layer the rule is in.
     pub layer: Option<LayerName>,
 }
@@ -136,6 +140,7 @@ struct Enclosing {
     repeats: usize,
     media: Vec<Arc<MediaList>>,
     supports: Vec<Arc<Condition<Support>>>,
+    containers: Vec<Arc<ContainerQuery>>,
     layer: Vec<Arc<str>>,
     depth: usize,
 }
@@ -270,6 +275,12 @@ fn at_rule(
             nested(block, inside, out);
             inside.supports.pop();
         }
+        "container" => {
+            let query = ContainerQuery::parse(&prelude[1..]);
+            inside.containers.push(Arc::new(query));
+            nested(block, inside, out);
+            inside.containers.pop();
+        }
         "layer" => {
             let named = trim(&prelude[1..]);
             let name = if named.is_empty() {
@@ -383,6 +394,7 @@ fn give(pending: &mut Vec<Declaration>, inside: &mut Enclosing, out: &mut Styles
         declarations,
         media: inside.media.clone(),
         supports: inside.supports.clone(),
+        containers: inside.containers.clone(),
         layer: (!inside.layer.is_empty()).then(|| inside.layer.as_slice().into()),
     });
 }

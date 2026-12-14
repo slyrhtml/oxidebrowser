@@ -17,6 +17,16 @@ pub enum Condition<T> {
 }
 
 impl<T> Condition<T> {
+    /// Whether any test in the condition is one `wanted` picks out.
+    pub(crate) fn any(&self, wanted: &dyn Fn(&T) -> bool) -> bool {
+        match self {
+            Condition::Test(t) => wanted(t),
+            Condition::Not(inner) => inner.any(wanted),
+            Condition::All(list) | Condition::Any(list) => list.iter().any(|c| c.any(wanted)),
+            Condition::Unknown => false,
+        }
+    }
+
     /// `None` if the answer depends on something not understood.
     pub fn evaluate(&self, test: &dyn Fn(&T) -> bool) -> Option<bool> {
         match self {

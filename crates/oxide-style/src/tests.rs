@@ -148,6 +148,29 @@ fn has_takes_part_in_the_cascade() {
 }
 
 #[test]
+fn the_container_shorthand() {
+    let read = |css: &str| {
+        let style = style_of(&format!("p {{ {css} }}"), "<p id=t>x</p>");
+        let names = style.container_names.clone().unwrap_or_default().join(" ");
+        (names, style.container_type)
+    };
+    for (css, names, kind) in [
+        ("container: a / inline-size", "a", ContainerType::InlineSize),
+        ("container: a b/size", "a b", ContainerType::Size),
+        ("container: a", "a", ContainerType::Normal),
+        ("container: none / size", "", ContainerType::Size),
+        (
+            "container-type: size; container: bad / wrong",
+            "",
+            ContainerType::Size,
+        ),
+        ("container-name: a b", "a b", ContainerType::Normal),
+    ] {
+        assert_eq!(read(css), (names.to_owned(), kind), "{css}");
+    }
+}
+
+#[test]
 fn important_and_inline() {
     let body = "<p id=t style='color: green'>x</p>";
     assert_eq!(style_of("#t { color: red }", body).color, GREEN);

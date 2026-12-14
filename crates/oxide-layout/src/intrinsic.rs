@@ -1,7 +1,7 @@
 //! Intrinsic widths: how narrow a box can be made, and how wide it would be if
 //! nothing wrapped. Shrink-to-fit sizing needs both.
 
-use oxide_style::{ComputedStyle, FlexDirection, FlexWrap, Float, Length};
+use oxide_style::{ComputedStyle, ContainerType, FlexDirection, FlexWrap, Float, Length};
 
 use crate::{
     block::{Containing, Context, padding},
@@ -14,6 +14,11 @@ use crate::{
 impl<'t> Context<'_, 't> {
     /// Minimum and maximum widths of a box's content.
     pub(crate) fn content_widths(&mut self, node: &'t LayoutBox) -> (f32, f32) {
+        // A query container asks for no room for what is in it, or what it
+        // holds could change the answers that shaped it.
+        if node.style.container_type != ContainerType::Normal && !node.style.display.is_table() {
+            return (0.0, 0.0);
+        }
         // Cached, or nested boxes would be measured over and over.
         let key = std::ptr::from_ref(node);
         if let Some(&widths) = self.widths.get(&key) {

@@ -206,3 +206,71 @@ fn what_is_inside_svg_is_not_shown_as_text() {
         .collect();
     assert_eq!(text, "ab");
 }
+
+/// The text a page shows at this viewport width, in painting order.
+fn words(page: &oxide_engine::Page, width: f32) -> String {
+    let media = MediaContext {
+        width,
+        ..MediaContext::default()
+    };
+    let rendered = page.render(&media, &mut Fixed);
+    let text = |item: &DisplayItem| match item {
+        DisplayItem::Text { text, .. } => Some(text.clone()),
+        _ => None,
+    };
+    let items = rendered.display.items.iter().filter_map(text);
+    items.collect::<Vec<_>>().join(" ")
+}
+
+fn page(html: &str) -> oxide_engine::Page {
+    oxide_engine::Page::from_html(fixture("index.html"), &format!("<!DOCTYPE html>{html}"))
+}
+
+#[test]
+fn container_queries_follow_the_size_of_the_container() {
+    let page = page(
+        "<style>
+           .box { container-type: inline-size }
+           .half { width: 50% }
+           p::after { content: 'small' }
+           @container (min-width: 400px) { p::after { content: 'big' } }
+         </style>
+         <div class='box half'><p>a</p></div><div class=box><p>b</p></div>",
+    );
+    // The same page, as it is narrowed and widened again.
+    assert_eq!(words(&page, 1000.0), "a big b big");
+    assert_eq!(words(&page, 600.0), "a small b big");
+    assert_eq!(words(&page, 300.0), "a small b small");
+    assert_eq!(words(&page, 1000.0), "a big b big");
+}
+
+#[test]
+fn containers_inside_containers_are_asked_in_turn() {
+    let page = page(
+        "<style>
+           .outer { container: card / inline-size; width: 800px }
+           .inner { container-type: inline-size; width: 100px }
+           @container (width > 500px) { .inner { width: 500px } }
+           p::after { content: 'none' }
+           @container (width > 400px) { p::after { content: 'inner' } }
+           @container card (width > 700px) { b::after { content: 'card' } }
+         </style>
+         <div class=outer><div class=inner><p>x</p><b>y</b></div></div>",
+    );
+    assert_eq!(words(&page, 1000.0), "x inner y card");
+}
+
+#[test]
+fn a_container_that_cannot_be_asked_leaves_queries_false() {
+    let page = page(
+        "<style>
+           .wide { container-type: inline-size; height: 300px }
+           p { color: red }
+           p::after { content: '.' }
+           @container (height > 100px) { p::after { content: 'tall' } }
+           @container other (width > 1px) { p::after { content: 'named' } }
+         </style>
+         <div class=wide><p>a</p></div><p>b</p>",
+    );
+    assert_eq!(words(&page, 800.0), "a . b .");
+}

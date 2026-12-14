@@ -59,7 +59,11 @@ Computing a property does not mean it is drawn yet; that depends on layout.
 - **`@supports`:** declarations and `selector()`, with `and`, `or` and `not`. A
   declaration counts as supported if Oxide reads its value, which does not mean
   that it draws it. Custom properties and values using `var()` always count.
-  Container queries (`@container`) are not supported.
+- **Container queries:** `@container` with a name, width and height conditions
+  and `orientation`, and `container`, `container-type` and `container-name`.
+  The page is laid out up to four times, so containers nested more than three
+  deep may be answered from an earlier layout. `style()` queries and the `cq*`
+  units are not supported.
 - **Logical properties:** sizes, margins, padding, borders and insets named
   `inline` and `block`, always for left-to-right, top-to-bottom text. Logical
   corner radii are not read.
@@ -85,7 +89,7 @@ Computing a property does not mean it is drawn yet; that depends on layout.
   pixels is kept for layout; combinations that do not reduce to one value with a
   floor and a ceiling are ignored, and table columns ignore mixed widths.
 - **Unsupported:** `vertical-align` outside table
-  cells, transitions, animations, `@import`, `@container`, `@font-face`, `@keyframes`.
+  cells, transitions, animations, `@import`, `@font-face`, `@keyframes`.
 
 ## Layout and painting
 
