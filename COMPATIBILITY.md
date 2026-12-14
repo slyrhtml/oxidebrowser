@@ -25,25 +25,30 @@ script files without a window, and they have no `document`, `window` or timers.
 setters, `let` and `const` (each turn of a loop has its own), arrow functions,
 template literals, default and rest parameters, spread, shorthand and computed
 keys, methods, `**`, `?.`, `??`, the logical assignments, `"use strict"`,
-closures, `this`, prototypes, `new`, `instanceof` and exceptions.
+closures, `this`, prototypes, `new`, `instanceof` and exceptions. Destructuring
+of arrays and objects, with defaults and rest. Classes, with `extends`, `super`,
+getters, setters, public fields and static members.
 
 **Built in.** `Object`, `Function` (`call`, `apply`, `bind`), `Array`, `String`,
 `Number`, `Boolean`, `Math`, `Error` and its four usual kinds, `parseInt`,
-`parseFloat`, `isNaN`, `isFinite` and `console`. These are not complete.
+`parseFloat`, `isNaN`, `isFinite`, `JSON` and `console`. These are not complete.
 
-**Missing.** `JSON`, `Date`, `Map`, `Set`, `Promise`, `Symbol`, iterators of
+**Missing.** `Date`, `Map`, `Set`, `Promise`, `Symbol`, iterators of
 your own, `eval` and the `Function` constructor. Regular expression
 literals are read, but their patterns are not checked and match nothing. String
 methods take plain text only.
 
-**Not read at all**, and reported as such: classes, destructuring, `async` and
-`await`, generators, modules, `with`, tagged templates, `BigInt`, private names
-and escapes in identifiers.
+**Not read at all**, and reported as such: `async` and `await`, generators,
+modules, `with`, tagged templates, `BigInt`, private names, `static` blocks,
+`new.target`, escapes in identifiers, `super` in object literals and assigning
+to `super.name`.
 
 **Differs from the standard.** Some errors required before a script runs, such
 as a `let` name declared twice in a function, are not reported. `arguments` does
 not follow later changes to parameters. Arrays stop at 4,000,000 elements.
-Errors have no `stack`. `localeCompare` compares code units.
+Errors have no `stack`. `localeCompare` compares code units. `super()` must be
+written in the constructor itself, not in an arrow inside it, and an arrow made
+before it does not see `this`. JSON may be nested 500 deep.
 
 **Limits.** A `--script` run is stopped after 100 million statements and
 expressions, or when about 256 MB is held. Nothing is garbage collected, so every object a
@@ -51,10 +56,10 @@ script makes is held until the realm is dropped, and a long loop that makes
 objects ends at that limit. Calls nest up to 5,000 deep, fewer through
 built-ins that call back.
 
-On 14 December 2026 the parser read 15 of 36 scripts: 7 of 8 popular libraries
-(not Vue) and 8 of 28 scripts from MDN, GitHub, Tailwind, rust-lang.org and
-Wikipedia. Most of the rest are modules or use destructuring or classes. Those
-scripts have only been read, never run. Test262 has not been run.
+On 14 December 2026 the parser read 21 of 36 scripts: all 8 popular libraries
+and 13 of 28 scripts from MDN, GitHub, Tailwind, rust-lang.org and Wikipedia. Of
+the other 15, 10 stop at modules and 5 at `async` or generators. Those scripts
+have only been read, never run. Test262 has not been run.
 
 ### In a page
 

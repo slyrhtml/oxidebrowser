@@ -5,7 +5,10 @@ use std::sync::Arc;
 use crate::{
     ast::*,
     realm::{Interp, Limit, ROOT, Thrown},
-    value::{Access, Closure, Kind, Object, ObjectId, Property, ScopeId, Slot, Value, lossy, text},
+    value::{
+        Access, ClassData, Closure, Kind, Object, ObjectId, Property, ScopeId, Slot, Value, lossy,
+        text,
+    },
 };
 
 /// Why evaluation stopped short.
@@ -36,6 +39,11 @@ struct Frame {
     variables: Option<ScopeId>,
     this: Value,
     strict: bool,
+    /// Where `super.name` looks above, in a method.
+    home: Option<ObjectId>,
+    /// In the constructor of a class that extends another: that constructor,
+    /// and the prototype `new` wants the object to have.
+    deriving: Option<(ObjectId, ObjectId)>,
 }
 
 /// How a pattern's names get their values.
@@ -68,7 +76,9 @@ fn declares(body: &[Stmt]) -> bool {
     body.iter().any(|statement| {
         matches!(
             unlabelled(statement).kind,
-            StmtKind::Declare(DeclKind::Let | DeclKind::Const, _) | StmtKind::Function(_)
+            StmtKind::Declare(DeclKind::Let | DeclKind::Const, _)
+                | StmtKind::Function(_)
+                | StmtKind::Class(_)
         )
     })
 }
@@ -91,6 +101,7 @@ fn describe(expr: &Expr) -> String {
             ..
         } => format!("{}.{}", describe(object), lossy(name)),
         Expr::OptionalChain(inner) => describe(inner),
+        Expr::SuperMember(MemberKey::Name(name)) => format!("super.{}", lossy(name)),
         _ => "this value".to_owned(),
     }
 }
@@ -102,27 +113,32 @@ impl Interp {
             variables: None,
             this: Value::Object(self.global),
             strict: program.strict,
+            home: None,
+            deriving: None,
         };
         self.line = program.body.first().map_or(1, |s| s.line);
         // Checked before anything is declared, so that a script that cannot
         // start leaves nothing behind.
         for statement in &program.body {
-            if let StmtKind::Declare(DeclKind::Let | DeclKind::Const, list) =
-                &unlabelled(statement).kind
-            {
-                let mut taken = None;
-                for declarator in list {
-                    declarator.pattern.names(&mut |name| {
-                        if self.scope(ROOT).position(name).is_some() {
-                            taken = Some(name.clone());
-                        }
-                    });
+            let mut taken = None;
+            let mut check = |name: &Name| {
+                if self.scope(ROOT).position(name).is_some() {
+                    taken = Some(name.clone());
                 }
-                if let Some(taken) = taken {
-                    self.line = statement.line;
-                    let message = format!("`{taken}` has already been declared");
-                    return Err(self.error(Thrown::Syntax, message));
+            };
+            match &unlabelled(statement).kind {
+                StmtKind::Declare(DeclKind::Let | DeclKind::Const, list) => {
+                    for declarator in list {
+                        declarator.pattern.names(&mut check);
+                    }
                 }
+                StmtKind::Class(class) => class.name.iter().for_each(&mut check),
+                _ => {}
+            }
+            if let Some(taken) = taken {
+                self.line = statement.line;
+                let message = format!("`{taken}` has already been declared");
+                return Err(self.error(Thrown::Syntax, message));
             }
         }
         let global = self.global;
@@ -141,6 +157,11 @@ impl Interp {
                 StmtKind::Declare(kind @ (DeclKind::Let | DeclKind::Const), list) => {
                     for declarator in list {
                         self.declare_names(ROOT, &declarator.pattern, access_of(*kind));
+                    }
+                }
+                StmtKind::Class(class) => {
+                    if let Some(name) = &class.name {
+                        self.scope_mut(ROOT).declare(name, None, Access::Changeable);
                     }
                 }
                 StmtKind::Function(function) => {
@@ -167,6 +188,12 @@ impl Interp {
                 StmtKind::Declare(kind @ (DeclKind::Let | DeclKind::Const), list) => {
                     for declarator in list {
                         self.declare_names(frame.scope, &declarator.pattern, access_of(*kind));
+                    }
+                }
+                StmtKind::Class(class) => {
+                    if let Some(name) = &class.name {
+                        self.scope_mut(frame.scope)
+                            .declare(name, None, Access::Changeable);
                     }
                 }
                 StmtKind::Function(function) => {
@@ -250,6 +277,13 @@ impl Interp {
                 }
             }
             StmtKind::Function(function) => self.declare_in_block(frame, function)?,
+            StmtKind::Class(class) => {
+                if let Some(name) = &class.name {
+                    let key = self.key(name);
+                    let value = self.eval_class(frame, class, key)?;
+                    self.initialize(frame, name, value);
+                }
+            }
             StmtKind::Return(value) => {
                 let value = match value {
                     Some(expr) => self.eval(frame, expr)?,
@@ -816,7 +850,10 @@ impl Interp {
     fn eval_named(&mut self, frame: &mut Frame, expr: &Expr, name: &Text) -> Eval<Value> {
         match expr {
             Expr::Function(function) if function.name.is_none() => {
-                Ok(self.closure(function, frame.scope, &frame.this, name.clone()))
+                Ok(self.lambda(frame, function, frame.scope, name.clone()))
+            }
+            Expr::Class(class) if class.name.is_none() => {
+                self.eval_class(frame, class, name.clone())
             }
             _ => self.eval(frame, expr),
         }
@@ -829,13 +866,22 @@ impl Interp {
             Expr::String(value) => Value::String(value.clone()),
             Expr::Boolean(value) => Value::Boolean(*value),
             Expr::Null => Value::Null,
-            Expr::This => frame.this.clone(),
+            Expr::This => self.this_of(frame)?,
             Expr::Name(name) => self.read_name(frame, name)?,
             Expr::Template { pieces, values } => self.eval_template(frame, pieces, values)?,
             Expr::RegExp { pattern, flags } => self.regexp(pattern, flags),
             Expr::Array(elements) => self.eval_array(frame, elements)?,
             Expr::Object(properties) => self.eval_object(frame, properties)?,
             Expr::Function(function) => self.eval_function(frame, function),
+            Expr::Class(class) => {
+                let name = match &class.name {
+                    Some(name) => self.key(name),
+                    None => text(""),
+                };
+                self.eval_class(frame, class, name)?
+            }
+            Expr::SuperCall(arguments) => self.eval_super_call(frame, arguments)?,
+            Expr::SuperMember(key) => self.eval_super_member(frame, key)?.0,
             Expr::Unary { op, value } => self.eval_unary(frame, *op, value)?,
             Expr::Update {
                 increment,
@@ -1061,14 +1107,40 @@ impl Interp {
             scope,
             this,
             name,
+            home: None,
+            class: None,
         };
         let proto = Some(self.protos.function);
         Value::Object(self.alloc(Object::new(proto, Kind::Closure(Box::new(closure)))))
     }
 
+    /// A function written as an expression. An arrow takes `super` as well as
+    /// `this` from around it.
+    fn lambda(
+        &mut self,
+        frame: &Frame,
+        function: &Arc<Function>,
+        scope: ScopeId,
+        name: Text,
+    ) -> Value {
+        let value = self.closure(function, scope, &frame.this, name);
+        if function.arrow && frame.home.is_some() {
+            self.set_home(&value, frame.home);
+        }
+        value
+    }
+
+    fn set_home(&mut self, function: &Value, home: Option<ObjectId>) {
+        if let Some(id) = function.object()
+            && let Kind::Closure(closure) = &mut self.object_mut(id).kind
+        {
+            closure.home = home;
+        }
+    }
+
     fn eval_function(&mut self, frame: &mut Frame, function: &Arc<Function>) -> Value {
         let Some(name) = &function.name else {
-            return self.closure(function, frame.scope, &frame.this, text(""));
+            return self.lambda(frame, function, frame.scope, text(""));
         };
         // A named function expression can see its own name.
         let scope = self.new_scope(frame.scope);
@@ -1077,6 +1149,174 @@ impl Interp {
         self.scope_mut(scope)
             .declare(name, Some(value.clone()), Access::OwnName);
         value
+    }
+
+    // Classes.
+
+    fn this_of(&mut self, frame: &Frame) -> Eval<Value> {
+        if frame.deriving.is_some() && matches!(frame.this, Value::Undefined) {
+            let message = "`super()` has to be called before `this` is used";
+            return Err(self.error(Thrown::Reference, message));
+        }
+        Ok(frame.this.clone())
+    }
+
+    /// Makes the constructor function and prototype of a class.
+    fn eval_class(&mut self, frame: &mut Frame, class: &Class, name: Text) -> Eval<Value> {
+        // The class sees its own name, even where it has not been given out.
+        let outside = self.enter(frame);
+        if let Some(name) = &class.name {
+            self.scope_mut(frame.scope)
+                .declare(name, None, Access::Constant);
+        }
+        let made = self.build_class(frame, class, name);
+        self.leave(frame, outside);
+        made
+    }
+
+    fn build_class(&mut self, frame: &mut Frame, class: &Class, name: Text) -> Eval<Value> {
+        // What the prototype and the constructor inherit from.
+        let mut above = (Some(self.protos.object), self.protos.function);
+        let mut derived = false;
+        if let Some(parent) = &class.parent {
+            let parent = self.eval(frame, parent)?;
+            match parent {
+                Value::Null => above.0 = None,
+                Value::Object(id) if self.is_constructor(&parent) => {
+                    let proto = self.get(id, &text("prototype"))?;
+                    if !matches!(proto, Value::Object(_) | Value::Null) {
+                        return Err(self.type_error("the parent's `prototype` is not an object"));
+                    }
+                    above = (proto.object(), id);
+                    derived = true;
+                }
+                _ => return Err(self.type_error("a class can only extend a constructor")),
+            }
+        }
+        let prototype = self.alloc(Object::new(above.0, Kind::Plain));
+        let value = self.closure(&class.constructor, frame.scope, &Value::Undefined, name);
+        let Value::Object(constructor) = value else {
+            return Err(self.type_error("the class could not be made"));
+        };
+        self.object_mut(constructor).proto = Some(above.1);
+        self.set_home(&value, Some(prototype));
+        let fixed = Property::fixed(Value::Object(prototype));
+        self.define(constructor, text("prototype"), fixed);
+        self.define(
+            prototype,
+            text("constructor"),
+            Property::hidden(value.clone()),
+        );
+
+        let mut data = ClassData {
+            derived,
+            fields: Vec::new(),
+        };
+        let mut statics = Vec::new();
+        for member in &class.members {
+            self.step(1)?;
+            self.charge(80);
+            let on = if member.is_static {
+                constructor
+            } else {
+                prototype
+            };
+            let key = self.eval_property_key(frame, &member.key)?;
+            if member.is_static && *key == *text("prototype") {
+                return Err(self.type_error("a static member cannot be called `prototype`"));
+            }
+            let (MemberKind::Method(function)
+            | MemberKind::Get(function)
+            | MemberKind::Set(function)
+            | MemberKind::Field(function)) = &member.kind;
+            let made = self.closure(function, frame.scope, &Value::Undefined, key.clone());
+            self.set_home(&made, Some(on));
+            let Some(made_id) = made.object() else {
+                continue;
+            };
+            match &member.kind {
+                MemberKind::Method(_) => self.define(on, key, Property::hidden(made)),
+                MemberKind::Get(_) | MemberKind::Set(_) => {
+                    let (mut get, mut set) = match self.get_own(on, &key).map(|p| p.slot) {
+                        Some(Slot::Accessor { get, set }) => (get, set),
+                        _ => (None, None),
+                    };
+                    match member.kind {
+                        MemberKind::Get(_) => get = Some(made_id),
+                        _ => set = Some(made_id),
+                    }
+                    let property = Property {
+                        slot: Slot::Accessor { get, set },
+                        ..Property::hidden(Value::Undefined)
+                    };
+                    self.define(on, key, property);
+                }
+                MemberKind::Field(_) if member.is_static => statics.push((key, made_id)),
+                MemberKind::Field(_) => data.fields.push((key, made_id)),
+            }
+        }
+        if let Kind::Closure(closure) = &mut self.object_mut(constructor).kind {
+            closure.class = Some(Box::new(data));
+        }
+        if let Some(name) = &class.name {
+            self.initialize(frame, name, value.clone());
+        }
+        self.add_fields(&statics, constructor)?;
+        Ok(value)
+    }
+
+    /// Gives an object its fields, each value made with the object for `this`.
+    fn add_fields(&mut self, fields: &[(Text, ObjectId)], to: ObjectId) -> Eval<()> {
+        for (key, initial) in fields {
+            self.step(1)?;
+            self.charge(80);
+            let value = self.call(&Value::Object(*initial), Value::Object(to), &[])?;
+            self.define(to, key.clone(), Property::plain(value));
+        }
+        Ok(())
+    }
+
+    /// The fields that `constructor` gives the objects it makes.
+    fn init_fields(&mut self, constructor: ObjectId, object: &Value) -> Eval<()> {
+        let Kind::Closure(closure) = &self.object(constructor).kind else {
+            return Ok(());
+        };
+        let fields = closure.class.as_ref().map(|c| c.fields.clone());
+        match (fields, object.object()) {
+            (Some(fields), Some(id)) => self.add_fields(&fields, id),
+            _ => Ok(()),
+        }
+    }
+
+    fn eval_super_call(&mut self, frame: &mut Frame, arguments: &[Item]) -> Eval<Value> {
+        let Some((constructor, prototype)) = frame.deriving else {
+            return Err(self.error(Thrown::Syntax, "`super()` cannot be called here"));
+        };
+        let parent = self.object(constructor).proto.map(Value::Object);
+        let arguments = self.eval_items(frame, arguments)?;
+        let Some(parent) = parent.filter(|p| self.is_constructor(p)) else {
+            return Err(self.type_error("the parent is not a constructor"));
+        };
+        let made = self.construct_for(&parent, &arguments, Some(prototype))?;
+        if !matches!(frame.this, Value::Undefined) {
+            return Err(self.error(Thrown::Reference, "`super()` was already called"));
+        }
+        frame.this = made.clone();
+        self.init_fields(constructor, &made)?;
+        Ok(made)
+    }
+
+    /// `super[key]`, with the `this` a call of it gets.
+    fn eval_super_member(&mut self, frame: &mut Frame, key: &MemberKey) -> Eval<(Value, Value)> {
+        let this = self.this_of(frame)?;
+        let key = self.eval_key(frame, key)?;
+        let key = self.to_string(&key)?;
+        let above = frame.home.and_then(|home| self.object(home).proto);
+        let value = match above {
+            Some(above) => self.get_from(above, &key, &this)?,
+            None => Value::Undefined,
+        };
+        Ok((value, this))
     }
 
     fn eval_unary(&mut self, frame: &mut Frame, op: UnaryOp, value: &Expr) -> Eval<Value> {
@@ -1229,6 +1469,7 @@ impl Interp {
                 let key = self.eval_key(frame, key)?;
                 (self.get_member(&base, &key)?, base)
             }
+            Expr::SuperMember(key) => self.eval_super_member(frame, key)?,
             _ => (self.eval(frame, callee)?, Value::Undefined),
         };
         if optional && function.is_nullish() {
@@ -1253,7 +1494,9 @@ impl Interp {
             return false;
         };
         match &self.object(id).kind {
-            Kind::Closure(closure) => !closure.function.arrow,
+            Kind::Closure(closure) => {
+                !closure.function.arrow && (!closure.function.method || closure.class.is_some())
+            }
             Kind::Native(native) => native.construct.is_some(),
             Kind::Bound(bound) => self.is_constructor(&Value::Object(bound.target)),
             _ => false,
@@ -1277,7 +1520,12 @@ impl Interp {
         let line = self.line;
         self.calls += 1;
         let result = match &self.object(id).kind {
-            Kind::Closure(_) => self.call_closure(id, this, arguments),
+            Kind::Closure(closure) if closure.class.is_some() => {
+                Err(self.type_error("a class can only be used with `new`"))
+            }
+            Kind::Closure(_) => self
+                .run_closure(id, this, arguments, None)
+                .map(|(returned, _)| returned),
             Kind::Native(native) => (native.call)(self, this, arguments),
             Kind::Bound(bound) => {
                 let target = Value::Object(bound.target);
@@ -1298,6 +1546,17 @@ impl Interp {
 
     /// `new`.
     pub(crate) fn construct(&mut self, function: &Value, arguments: &[Value]) -> Eval<Value> {
+        self.construct_for(function, arguments, None)
+    }
+
+    /// Constructs, giving the object `prototype` if a class further down asked
+    /// for that with `super()`.
+    fn construct_for(
+        &mut self,
+        function: &Value,
+        arguments: &[Value],
+        prototype: Option<ObjectId>,
+    ) -> Eval<Value> {
         self.step(1)?;
         let Some(id) = function.object().filter(|_| self.is_constructor(function)) else {
             return Err(self.type_error("this value is not a constructor"));
@@ -1305,14 +1564,15 @@ impl Interp {
         if self.too_deep() {
             return Err(self.range_error("too much recursion"));
         }
-        match &self.object(id).kind {
+        let line = self.line;
+        self.calls += 1;
+        let made = match &self.object(id).kind {
             Kind::Native(native) => match native.construct {
-                Some(construct) => {
-                    self.calls += 1;
-                    let made = construct(self, Value::Undefined, arguments);
-                    self.calls -= 1;
-                    made
-                }
+                Some(construct) => construct(self, Value::Undefined, arguments).inspect(|made| {
+                    if let (Some(prototype), Some(made)) = (prototype, made.object()) {
+                        self.object_mut(made).proto = Some(prototype);
+                    }
+                }),
                 None => Err(self.type_error("this value is not a constructor")),
             },
             Kind::Bound(bound) => {
@@ -1320,30 +1580,68 @@ impl Interp {
                 let mut all = bound.arguments.clone();
                 all.extend_from_slice(arguments);
                 self.spend(all.len() as u64);
-                self.calls += 1;
-                let made = self.construct(&target, &all);
-                self.calls -= 1;
-                made
+                self.construct_for(&target, &all, prototype)
             }
-            _ => {
-                let proto = self.get(id, &text("prototype"))?;
-                let proto = proto.object().unwrap_or(self.protos.object);
-                let made = Value::Object(self.alloc(Object::new(Some(proto), Kind::Plain)));
-                let returned = self.call(function, made.clone(), arguments)?;
-                Ok(match returned {
-                    Value::Object(_) => returned,
-                    _ => made,
-                })
-            }
+            _ => self.construct_closure(id, arguments, prototype),
+        };
+        self.calls -= 1;
+        if made.is_ok() {
+            self.line = line;
         }
+        made
     }
 
-    fn call_closure(&mut self, id: ObjectId, this: Value, arguments: &[Value]) -> Eval<Value> {
+    fn construct_closure(
+        &mut self,
+        id: ObjectId,
+        arguments: &[Value],
+        prototype: Option<ObjectId>,
+    ) -> Eval<Value> {
+        let derived = match &self.object(id).kind {
+            Kind::Closure(closure) => closure.class.as_ref().is_some_and(|c| c.derived),
+            _ => false,
+        };
+        let prototype = match prototype {
+            Some(prototype) => prototype,
+            None => {
+                let own = self.get(id, &text("prototype"))?;
+                own.object().unwrap_or(self.protos.object)
+            }
+        };
+        if derived {
+            // The object is the parent's to make, when `super()` is called.
+            let deriving = Some((id, prototype));
+            let (returned, this) = self.run_closure(id, Value::Undefined, arguments, deriving)?;
+            return match (returned, this) {
+                (Value::Object(returned), _) => Ok(Value::Object(returned)),
+                (_, Value::Object(this)) => Ok(Value::Object(this)),
+                _ => Err(self.error(Thrown::Reference, "`super()` was never called")),
+            };
+        }
+        let made = Value::Object(self.alloc(Object::new(Some(prototype), Kind::Plain)));
+        self.init_fields(id, &made)?;
+        let (returned, _) = self.run_closure(id, made.clone(), arguments, None)?;
+        Ok(match returned {
+            Value::Object(_) => returned,
+            _ => made,
+        })
+    }
+
+    /// Runs a function written in the script. Gives what it returned and what
+    /// `this` was at the end.
+    fn run_closure(
+        &mut self,
+        id: ObjectId,
+        this: Value,
+        arguments: &[Value],
+        deriving: Option<(ObjectId, ObjectId)>,
+    ) -> Eval<(Value, Value)> {
         let Kind::Closure(closure) = &self.object(id).kind else {
             return Err(self.type_error("this value is not a function"));
         };
         let function = closure.function.clone();
         let parent = closure.scope;
+        let home = closure.home;
         let this = if function.arrow {
             closure.this.clone()
         } else if function.strict {
@@ -1361,10 +1659,12 @@ impl Interp {
             variables: Some(scope),
             this,
             strict: function.strict,
+            home,
+            deriving,
         };
         let result = self.run_body(&mut frame, &function, arguments);
         self.release(scope);
-        result
+        result.map(|returned| (returned, frame.this))
     }
 
     fn run_body(

@@ -214,6 +214,19 @@ pub(crate) struct Closure {
     /// `this` where it was made, which an arrow keeps.
     pub this: Value,
     pub name: Text,
+    /// For a method, what it was put on: `super` looks above that.
+    pub home: Option<ObjectId>,
+    /// Set on the function a `class` makes.
+    pub class: Option<Box<ClassData>>,
+}
+
+/// What a class does besides running its constructor.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ClassData {
+    /// Whether it extends a class, whose constructor makes the object.
+    pub derived: bool,
+    /// The fields of each object, with the functions that give their values.
+    pub fields: Vec<(Text, ObjectId)>,
 }
 
 /// What `bind` makes.

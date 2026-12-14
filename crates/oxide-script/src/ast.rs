@@ -94,6 +94,8 @@ pub enum StmtKind {
     Declare(DeclKind, Vec<Declarator>),
     /// A function declaration; the function has a name.
     Function(Arc<Function>),
+    /// A class declaration; the class has a name.
+    Class(Arc<Class>),
     Return(Option<Expr>),
     If {
         test: Expr,
@@ -176,6 +178,36 @@ pub struct Function {
     /// Whether `arguments` is mentioned, here or in an arrow inside. It may say
     /// so when it is only a property of that name.
     pub uses_arguments: bool,
+    /// A method of a class, which `new` cannot be used on.
+    pub method: bool,
+}
+
+/// `class Name extends Parent { … }`
+#[derive(Debug, Clone, PartialEq)]
+pub struct Class {
+    pub name: Option<Name>,
+    pub parent: Option<Expr>,
+    /// One is made for a class that writes none.
+    pub constructor: Arc<Function>,
+    /// Everything but the constructor, in the order written.
+    pub members: Vec<ClassMember>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClassMember {
+    pub is_static: bool,
+    pub key: Key,
+    pub kind: MemberKind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum MemberKind {
+    Method(Arc<Function>),
+    Get(Arc<Function>),
+    Set(Arc<Function>),
+    /// The function returns what the field starts as, with the object it is on
+    /// for `this`.
+    Field(Arc<Function>),
 }
 
 /// An element of an array or an argument, perhaps written `...value`.
@@ -296,6 +328,11 @@ pub enum Expr {
     Array(Vec<Option<Item>>),
     Object(Vec<Property>),
     Function(Arc<Function>),
+    Class(Arc<Class>),
+    /// `super(…)`, in the constructor of a class that extends another.
+    SuperCall(Vec<Item>),
+    /// `super.name`, in a class.
+    SuperMember(MemberKey),
     Unary {
         op: UnaryOp,
         value: Box<Expr>,

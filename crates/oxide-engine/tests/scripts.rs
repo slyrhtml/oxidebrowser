@@ -470,3 +470,30 @@ fn a_listener_added_later_makes_the_page_need_laying_out() {
     assert!(page.document().hears_clicks(b));
     assert!(page.take_changes());
 }
+
+#[test]
+fn a_page_can_be_built_from_classes_and_json() {
+    let mut page = run(r#"<ul id=list></ul><script type="application/json" id=data>
+             [{"name": "a", "count": 1}, {"name": "b", "count": 2}]
+         </script><script>
+           class Row {
+             static tag = 'li';
+             constructor({ name, count = 0 }) { Object.assign(this, { name, count }); }
+             render(into) {
+               const item = into.appendChild(document.createElement(Row.tag));
+               item.textContent = `${this.name}=${this.count};`;
+               item.addEventListener('click', () => { item.textContent = JSON.stringify(this); });
+               return item;
+             }
+           }
+           const list = document.getElementById('list');
+           const data = JSON.parse(document.getElementById('data').textContent);
+           const [first] = data.map(entry => new Row(entry).render(list));
+           first.id = 'first';
+         </script>"#);
+    assert_eq!(page.notes, Vec::<String>::new());
+    assert_eq!(text(&page, "list"), "a=1;b=2;");
+    let first = element(&page, "first");
+    page.click_event(Some(first));
+    assert_eq!(text(&page, "first"), r#"{"name":"a","count":1}"#);
+}

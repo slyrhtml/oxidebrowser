@@ -926,3 +926,104 @@ fn destructuring_takes_values_apart() {
         );
     }
 }
+
+#[test]
+fn classes_make_objects() {
+    check(&[
+        (
+            "class Point { constructor(x, y) { this.x = x; this.y = y } sum() { return this.x + this.y } }
+             const p = new Point(1, 2); [p.sum(), p instanceof Point, typeof Point, p, Point]",
+            "[ 3, true, 'function', Point { x: 1, y: 2 }, [class Point] ]",
+        ),
+        (
+            "class A { n = 1; twice = this.n * 2; static count = 3; static make() { return new this() } }
+             const a = A.make(); [a.n, a.twice, A.count, Object.keys(A), Object.keys(a)]",
+            "[ 1, 2, 3, [ 'count' ], [ 'n', 'twice' ] ]",
+        ),
+    ]);
+    check(&[
+        (
+            "class T { constructor() { this.c = 0 } get f() { return this.c * 10 } set f(v) { this.c = v }
+                       static get g() { return 'g' } ['a' + 'b']() { return 1 } }
+             const t = new T(); t.f = 2; [t.f, T.g, t.ab(), t]",
+            "[ 20, 'g', 1, T { c: 2 } ]",
+        ),
+        (
+            "class Animal { constructor(name) { this.name = name } speak() { return this.name + ' ' + this.sound() }
+                            sound() { return '...' } static kind() { return 'animal' } }
+             class Dog extends Animal { sound() { return 'woof' } speak() { return super.speak() + '!' }
+                                        static kind() { return 'dog, an ' + super.kind() } }
+             const d = new Dog('Rex');
+             [d.speak(), d instanceof Animal, Dog.kind(), Object.getPrototypeOf(Dog) === Animal, Dog]",
+            "[ 'Rex woof!', true, 'dog, an animal', true, [class Dog extends Animal] ]",
+        ),
+        (
+            "class A { constructor(v) { this.v = v } } class B extends A { w = this.v + 1;
+               constructor() { super(4); this.after = () => [this.v, this.w, super.constructor === A] } }
+             new B().after()",
+            "[ 4, 5, true ]",
+        ),
+        (
+            "class E extends Error { constructor(m) { super(m); this.name = 'E' } }
+             const e = new E('bad'); [e instanceof E, e instanceof Error, String(e)]",
+            "[ true, true, 'E: bad' ]",
+        ),
+        (
+            "class L extends Array { last() { return this[this.length - 1] } }
+             const l = new L(); l.push(1, 2); [l.length, l.last(), l instanceof L, Array.isArray(l)]",
+            "[ 2, 2, true, true ]",
+        ),
+        (
+            "function Old() { this.a = 1 } class New extends Old {} new New().a",
+            "1",
+        ),
+        (
+            "const C = class {}; const D = class Named { who() { return Named.name } }; [C.name, new D().who()]",
+            "[ 'C', 'Named' ]",
+        ),
+    ]);
+    throws(&[
+        (
+            "class A {} A()",
+            "TypeError: a class can only be used with `new`",
+        ),
+        (
+            "class A { m() {} } const a = new A(); new a.m()",
+            "TypeError: a.m is not a constructor",
+        ),
+        (
+            "new A(); class A {}",
+            "ReferenceError: `A` cannot be used before its declaration",
+        ),
+        (
+            "class A {} class B extends A { constructor() { this.x = 1 } } new B()",
+            "ReferenceError: `super()` has to be called before `this` is used",
+        ),
+        (
+            "class A {} class B extends A { constructor() {} } new B()",
+            "ReferenceError: `super()` was never called",
+        ),
+        (
+            "class A {} class B extends A { constructor() { super(); super() } } new B()",
+            "ReferenceError: `super()` was already called",
+        ),
+        (
+            "class B extends 5 {}",
+            "TypeError: a class can only extend a constructor",
+        ),
+    ]);
+}
+
+#[test]
+fn classes_that_recurse_end() {
+    throws(&[(
+        "class A { x = new A() } new A()",
+        "RangeError: too much recursion",
+    )]);
+    check(&[(
+        "class A {} class B extends A {} class C extends B {}
+         let thrown = 'none';
+         try { Object.setPrototypeOf(B, C); new C() } catch (e) { thrown = e.name } thrown",
+        "'TypeError'",
+    )]);
+}

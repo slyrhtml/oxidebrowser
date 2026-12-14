@@ -73,6 +73,10 @@ struct Allowed {
     in_switch: bool,
     /// Set in the head of a `for`, where `in` is not an operator.
     no_in: bool,
+    /// `super.name`
+    super_member: bool,
+    /// `super()`
+    super_call: bool,
 }
 
 /// What has been seen of the function, or script, being read.
@@ -129,6 +133,7 @@ fn program(source: &str) -> Result<Program, SyntaxError> {
         height: 0,
         facts: Facts::default(),
         covers: Vec::new(),
+        method: None,
     };
     let mut body = Vec::new();
     let mut prologue = true;
@@ -163,6 +168,9 @@ struct Parser<'a> {
     /// Where the `{ a = 1 }`s are that have not yet turned out to be part of a
     /// pattern.
     covers: Vec<usize>,
+    /// Set just before reading a method of a class: whether it may call
+    /// `super()`.
+    method: Option<bool>,
 }
 
 fn text(name: &str) -> Text {
@@ -171,6 +179,36 @@ fn text(name: &str) -> Text {
 
 fn is_target(expr: &Expr) -> bool {
     matches!(expr, Expr::Name(_) | Expr::Member { .. })
+}
+
+/// The constructor of a class that writes none: one that extends another hands
+/// it everything.
+fn default_constructor(derived: bool) -> Arc<Function> {
+    // Not a name a script can write.
+    let rest: Name = "%arguments".into();
+    let body = if derived {
+        let arguments = vec![Item {
+            value: Expr::Name(rest.clone()),
+            spread: true,
+        }];
+        vec![Stmt {
+            kind: StmtKind::Expr(Expr::SuperCall(arguments)),
+            line: 1,
+        }]
+    } else {
+        Vec::new()
+    };
+    Arc::new(Function {
+        name: None,
+        parameters: Vec::new(),
+        rest: derived.then_some(Pattern::Name(rest)),
+        body,
+        arrow: false,
+        vars: Vec::new(),
+        strict: true,
+        uses_arguments: false,
+        method: true,
+    })
 }
 
 /// Whether a pattern gives values to names and nothing else.
@@ -584,7 +622,11 @@ impl Parser<'_> {
                 self.semicolon()?;
                 Ok(StmtKind::Empty)
             }
-            Some("class") => self.unsupported("classes are"),
+            Some("class") => {
+                self.advance()?;
+                let name = self.binding()?;
+                Ok(StmtKind::Class(self.class(Some(name))?))
+            }
             Some("import" | "export") => self.unsupported("modules are"),
             Some("with") => self.unsupported("`with` is"),
             _ => {
@@ -838,6 +880,7 @@ impl Parser<'_> {
 
     /// Parameters and body, after `function` and the name.
     fn function(&mut self, name: Option<Name>) -> Parsed<Arc<Function>> {
+        let method = self.method.take();
         let outside = self.enter_function();
         self.expect("(")?;
         let mut parameters = Vec::new();
@@ -859,7 +902,8 @@ impl Parser<'_> {
             }
         }
         self.expect(")")?;
-        let body = self.function_body()?;
+        let supers = (method.is_some(), method == Some(true));
+        let body = self.function_body(supers)?;
         let inside = self.leave_function(outside);
         Ok(Arc::new(Function {
             name,
@@ -870,7 +914,180 @@ impl Parser<'_> {
             vars: inside.vars,
             strict: inside.strict,
             uses_arguments: inside.arguments,
+            method: method.is_some(),
         }))
+    }
+
+    /// What follows `class` and the name.
+    fn class(&mut self, name: Option<Name>) -> Parsed<Arc<Class>> {
+        // Everything in a class is strict.
+        let strict = std::mem::replace(&mut self.facts.strict, true);
+        let parent = if self.eat_word("extends")? {
+            Some(self.nested(|parser| parser.postfix(None))?)
+        } else {
+            None
+        };
+        self.expect("{")?;
+        let mut constructor = None;
+        let mut members = Vec::new();
+        while !self.eat("}")? {
+            if self.eat(";")? {
+                continue;
+            }
+            self.class_member(parent.is_some(), &mut constructor, &mut members)?;
+        }
+        self.facts.strict = strict;
+        let constructor = constructor.unwrap_or_else(|| default_constructor(parent.is_some()));
+        Ok(Arc::new(Class {
+            name,
+            parent,
+            constructor,
+            members,
+        }))
+    }
+
+    /// Whether the word just read is the whole name of a class member.
+    fn ends_member_name(&self) -> bool {
+        self.is("(") || self.is("=") || self.is(";") || self.is("}")
+    }
+
+    fn class_member(
+        &mut self,
+        derived: bool,
+        constructor: &mut Option<Arc<Function>>,
+        members: &mut Vec<ClassMember>,
+    ) -> Parsed<()> {
+        let mut is_static = false;
+        let mut word = self.word().map(str::to_owned);
+        let mut key = self.member_key()?;
+        if word.as_deref() == Some("static") && !self.ends_member_name() {
+            is_static = true;
+            if self.is("{") {
+                return self.unsupported("`static` blocks are");
+            }
+            word = self.word().map(str::to_owned);
+            key = self.member_key()?;
+        }
+        let mut accessor = None;
+        match word.as_deref() {
+            Some(word @ ("get" | "set")) if !self.ends_member_name() => {
+                accessor = Some(word == "set");
+                key = self.member_key()?;
+            }
+            Some("async") if !self.ends_member_name() => {
+                return self.unsupported("`async` methods are");
+            }
+            _ => {}
+        }
+        let named = |wanted: &str| matches!(&key, Key::Fixed(k) if **k == *text(wanted));
+        let is_constructor = !is_static && named("constructor");
+        if self.is("(") {
+            if is_constructor {
+                if accessor.is_some() || constructor.is_some() {
+                    return self.fail("a class has one constructor, which is a method");
+                }
+                self.method = Some(derived);
+                *constructor = Some(self.function(None)?);
+                return Ok(());
+            }
+            if is_static && named("prototype") {
+                return self.fail("a static member cannot be called `prototype`");
+            }
+            self.method = Some(false);
+            let function = self.function(None)?;
+            let kind = match accessor {
+                None => MemberKind::Method(function),
+                Some(set) => {
+                    if function.parameters.len() != usize::from(set) || function.rest.is_some() {
+                        return self.fail("a getter takes no parameter and a setter one");
+                    }
+                    if set {
+                        MemberKind::Set(function)
+                    } else {
+                        MemberKind::Get(function)
+                    }
+                }
+            };
+            members.push(ClassMember {
+                is_static,
+                key,
+                kind,
+            });
+            return Ok(());
+        }
+        if accessor.is_some() || named("constructor") {
+            return self.fail("expected `(`");
+        }
+        let kind = MemberKind::Field(self.field()?);
+        self.semicolon()?;
+        members.push(ClassMember {
+            is_static,
+            key,
+            kind,
+        });
+        Ok(())
+    }
+
+    fn member_key(&mut self) -> Parsed<Key> {
+        if self.is("#") {
+            return self.unsupported("private names are");
+        }
+        Ok(self.key()?.0)
+    }
+
+    /// What a field starts as, as a function that returns it.
+    fn field(&mut self) -> Parsed<Arc<Function>> {
+        let outside = self.enter_function();
+        let line = self.current.line;
+        let value = if self.eat("=")? {
+            let around = std::mem::replace(
+                &mut self.allowed,
+                Allowed {
+                    super_member: true,
+                    ..Allowed::default()
+                },
+            );
+            let value = self.assignment()?;
+            self.allowed = around;
+            Some(value)
+        } else {
+            None
+        };
+        let inside = self.leave_function(outside);
+        Ok(Arc::new(Function {
+            name: None,
+            parameters: Vec::new(),
+            rest: None,
+            body: vec![Stmt {
+                kind: StmtKind::Return(value),
+                line,
+            }],
+            arrow: false,
+            vars: inside.vars,
+            strict: true,
+            uses_arguments: false,
+            method: true,
+        }))
+    }
+
+    /// `super` and what has to follow it.
+    fn super_expression(&mut self) -> Parsed<Expr> {
+        self.advance()?;
+        if self.is("(") && self.allowed.super_call {
+            return Ok(Expr::SuperCall(self.arguments()?));
+        }
+        if self.allowed.super_member {
+            if self.eat(".")? {
+                let name = self.property_name()?;
+                return Ok(Expr::SuperMember(MemberKey::Name(text(&name))));
+            }
+            if self.eat("[")? {
+                let key = self.bracketed(Self::expression)?;
+                self.expect("]")?;
+                return Ok(Expr::SuperMember(MemberKey::Computed(Box::new(key))));
+            }
+        }
+        self.unsupported("`super` in this place is")
     }
 
     /// Starts gathering the facts of a new function, returning those of what is
@@ -887,9 +1104,11 @@ impl Parser<'_> {
         std::mem::replace(&mut self.facts, outside)
     }
 
-    fn function_body(&mut self) -> Parsed<Vec<Stmt>> {
+    fn function_body(&mut self, (super_member, super_call): (bool, bool)) -> Parsed<Vec<Stmt>> {
         let inside = Allowed {
             in_function: true,
+            super_member,
+            super_call,
             ..Allowed::default()
         };
         let outside = std::mem::replace(&mut self.allowed, inside);
@@ -916,13 +1135,14 @@ impl Parser<'_> {
         let outside = self.enter_function();
         self.expect("=>")?;
         let body = if self.is("{") {
-            self.function_body()?
+            self.function_body((self.allowed.super_member, false))?
         } else {
             let line = self.current.line;
-            let in_function = self.allowed.in_function;
+            let around = self.allowed;
             self.allowed.in_function = true;
+            self.allowed.super_call = false;
             let value = self.assignment()?;
-            self.allowed.in_function = in_function;
+            self.allowed = around;
             vec![Stmt {
                 kind: StmtKind::Return(Some(value)),
                 line,
@@ -940,6 +1160,7 @@ impl Parser<'_> {
             vars: inside.vars,
             strict: inside.strict,
             uses_arguments: false,
+            method: false,
         })))
     }
 
@@ -1000,6 +1221,9 @@ impl Parser<'_> {
         let Some(op) = assign_op(&self.current.token) else {
             return Ok(left);
         };
+        if matches!(left, Expr::SuperMember(_)) {
+            return self.unsupported("assigning to `super` is");
+        }
         if !is_target(&left) {
             if !matches!(left, Expr::Array(_) | Expr::Object(_)) || op != AssignOp::Set {
                 return self.fail("this cannot be assigned to");
@@ -1315,8 +1539,8 @@ impl Parser<'_> {
                 "null" => Expr::Null,
                 "this" => Expr::This,
                 "function" => return self.function_expression(),
-                "class" => return self.unsupported("classes are"),
-                "super" => return self.unsupported("classes are"),
+                "class" => return self.class_expression(),
+                "super" => return self.super_expression(),
                 "import" => return self.unsupported("modules are"),
                 word if RESERVED.contains(&word) => return self.unexpected(),
                 _ => Expr::Name(word.clone()),
@@ -1337,6 +1561,15 @@ impl Parser<'_> {
             self.advance()?;
         }
         Ok(Expr::Function(self.function(name)?))
+    }
+
+    fn class_expression(&mut self) -> Parsed<Expr> {
+        self.advance()?;
+        let name = self.identifier().filter(|name| &**name != "extends");
+        if name.is_some() {
+            self.advance()?;
+        }
+        Ok(Expr::Class(self.class(name)?))
     }
 
     fn template(&mut self, first: Text, mut done: bool) -> Parsed<Expr> {

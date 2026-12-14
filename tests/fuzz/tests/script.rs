@@ -99,6 +99,8 @@ function f(a, b = 2, ...c) {
     switch (a?.b ?? c) { case 1: return `x${a + `y${b}`}z`; default: throw new E(a) }
     try { a ||= b ** -c++ } catch { } finally { do ; while (!(x => ({ x }))) }
 }
+class C extends f { static n = 1; [a] = 2; get g() { return super.g } constructor() { super(...a) } }
+const [p, , { q = 1, ...r }, ...s] = (({ t: [u] = [] }) => u)({});
 "#;
 
 #[test]
@@ -328,11 +330,39 @@ fn random_programs_end_without_panicking() {
         let _ = realm.run("var o = {}, a = [3, 1, 2]; function f(x, y) { return x }");
         // One realm for several runs, so that what one breaks the next meets.
         for _ in 0..8 {
-            let source = match random.below(4) {
+            let source = match random.below(9) {
                 0 => format!("o[{}] = {}", value(random, 0), value(random, 0)),
                 1 => format!("a[{}] = {}; a", value(random, 0), value(random, 0)),
                 2 => format!(
                     "try {{ for (const k in o) {} }} finally {{ {} }}",
+                    value(random, 0),
+                    value(random, 0)
+                ),
+                3 => format!(
+                    "JSON.stringify({}, {}, {})",
+                    value(random, 0),
+                    value(random, 0),
+                    value(random, 0)
+                ),
+                4 => format!(
+                    "JSON.stringify(JSON.parse(String({}), (k, v) => [v, k]))",
+                    value(random, 0)
+                ),
+                5 => format!(
+                    "{{ const [p, , q = 1, ...r] = {}; [p, q, r] }}",
+                    value(random, 0)
+                ),
+                6 => format!(
+                    "{{ const {{ length, [{}]: p = {}, ...r }} = {}; r }}",
+                    value(random, 0),
+                    value(random, 0),
+                    value(random, 0)
+                ),
+                7 => format!(
+                    "{{ class B extends ({}) {{ x = {}; static [{}]; m() {{ return super.m }}\
+                     constructor() {{ super({}); }} }}; new B().m() }}",
+                    random.pick(&["Object", "Array", "Error", "f", "o", "null", "String"]),
+                    value(random, 0),
                     value(random, 0),
                     value(random, 0)
                 ),

@@ -9,15 +9,15 @@
 //! It understands a subset of the language: the expressions and statements of
 //! ES5 with labels, getters and setters, `let` and `const`, arrow functions,
 //! template literals, default and rest parameters, spread, shorthand and
-//! computed object keys, methods, `**`, `?.`, `??` and the logical
-//! assignments. Of the standard library there is the everyday part of
-//! `Object`, `Function`, `Array`, `String`, `Number`, `Boolean`, `Math`, the
-//! errors and `console`.
+//! computed object keys, methods, `**`, `?.`, `??`, the logical assignments,
+//! destructuring and classes. Of the standard library there is the everyday
+//! part of `Object`, `Function`, `Array`, `String`, `Number`, `Boolean`,
+//! `Math`, the errors, `JSON` and `console`.
 //!
-//! Not yet read, and reported as such: classes, destructuring, `async` and
-//! `await`, generators, modules, `with`, tagged templates, `BigInt`, private
-//! names and escapes in identifiers. Regular expression literals are read but
-//! match nothing. There is no `JSON`, `Date`, `Map`, `Set`, `Promise`,
+//! Not yet read, and reported as such: `async` and `await`, generators,
+//! modules, `with`, tagged templates, `BigInt`, private names, `static` blocks
+//! and escapes in identifiers. Regular expression literals are read but match
+//! nothing. There is no `Date`, `Map`, `Set`, `Promise`,
 //! `Symbol` or `eval`. Some errors the standard requires before a script runs,
 //! such as declaring a `let` name twice in a function, are not reported.
 //!

@@ -104,7 +104,7 @@ impl Interp {
                     let before_defaults = parameters.iter().take_while(|p| p.default.is_none());
                     return described(Value::Number(before_defaults.count() as f64));
                 }
-                if is(key, "prototype") && !closure.function.arrow {
+                if is(key, "prototype") && !closure.function.arrow && !closure.function.method {
                     let proto = self.plain();
                     let back = Property::hidden(Value::Object(id));
                     self.define(proto, text("constructor"), back);
@@ -167,7 +167,7 @@ impl Interp {
     }
 
     /// Looks for a property from `start` up, calling a getter on `this`.
-    fn get_from(&mut self, start: ObjectId, key: &[u16], this: &Value) -> Eval<Value> {
+    pub(crate) fn get_from(&mut self, start: ObjectId, key: &[u16], this: &Value) -> Eval<Value> {
         let mut at = Some(start);
         while let Some(id) = at {
             self.spend(1);

@@ -103,6 +103,21 @@ impl Interp {
     fn show_object(&mut self, out: &mut String, id: ObjectId, inside: &mut Vec<ObjectId>) {
         let deep = inside.len() > DEPTH + 1;
         match &self.object(id).kind {
+            Kind::Closure(closure) if closure.class.is_some() => {
+                let parent = self.object(id).proto;
+                let name = |value| match value {
+                    Some(Value::String(name)) if !name.is_empty() => Some(lossy(&name)),
+                    _ => None,
+                };
+                let own = name(self.peek(id, "name"));
+                let _ = write!(out, "[class {}", own.as_deref().unwrap_or("(anonymous)"));
+                if let Some(parent) = parent.filter(|&p| p != self.protos.function)
+                    && let Some(parent) = name(self.peek(parent, "name"))
+                {
+                    let _ = write!(out, " extends {parent}");
+                }
+                out.push(']');
+            }
             Kind::Closure(_) | Kind::Native(_) | Kind::Bound(_) => match self.peek(id, "name") {
                 Some(Value::String(name)) if !name.is_empty() => {
                     let _ = write!(out, "[Function: {}]", lossy(&name));

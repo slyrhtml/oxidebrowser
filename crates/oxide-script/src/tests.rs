@@ -109,12 +109,42 @@ fn show(e: &Expr) -> String {
             }
         }
         Expr::OptionalChain(inner) => format!("(chain {})", show(inner)),
+        Expr::Class(c) => class(c),
+        Expr::SuperCall(arguments) => format!("(super {})", items(arguments)),
+        Expr::SuperMember(key) => match key {
+            MemberKey::Name(n) => format!("super.{}", String::from_utf16_lossy(n)),
+            MemberKey::Computed(e) => format!("super.[{}]", show(e)),
+        },
         Expr::Destructure {
             pattern: into,
             value,
         } => format!("(= {} {})", pattern(into), show(value)),
         Expr::Sequence(list) => format!("(, {})", all(list)),
     }
+}
+
+fn class(c: &Class) -> String {
+    let name = c.name.as_deref().unwrap_or("");
+    let parent = c
+        .parent
+        .as_ref()
+        .map_or_else(String::new, |p| format!(" < {}", show(p)));
+    let member = |m: &ClassMember| {
+        let key = match &m.key {
+            Key::Fixed(key) => String::from_utf16_lossy(key),
+            Key::Computed(key) => format!("[{}]", show(key)),
+        };
+        let fixed = if m.is_static { "static " } else { "" };
+        let (kind, function) = match &m.kind {
+            MemberKind::Method(f) => ("", f),
+            MemberKind::Get(f) => ("get ", f),
+            MemberKind::Set(f) => ("set ", f),
+            MemberKind::Field(f) => ("field ", f),
+        };
+        format!("{fixed}{kind}{key} {}", block(&function.body))
+    };
+    let members: Vec<String> = c.members.iter().map(member).collect();
+    format!("(class{name}{parent} [{}])", members.join(", "))
 }
 
 fn pattern(p: &Pattern) -> String {
@@ -161,6 +191,7 @@ fn statement(s: &Stmt) -> String {
             format!("{kind:?} {}", list.join(" "))
         }
         StmtKind::Function(f) => show(&Expr::Function(f.clone())),
+        StmtKind::Class(c) => class(c),
         StmtKind::Return(value) => format!("return {}", maybe(value)),
         StmtKind::If { test, then, other } => {
             let other = other.as_deref().map_or_else(|| "_".into(), statement);
@@ -418,7 +449,10 @@ fn semicolons_can_be_left_out() {
 #[test]
 fn what_is_not_read_yet_says_so() {
     for source in [
-        "class A {}",
+        "class A { #x }",
+        "class A { static {} }",
+        "class A { async f() {} }",
+        "({ f() { return super.f() } })",
         "async function f() {}",
         "async x => x",
         "async () => 1",
@@ -448,6 +482,23 @@ fn patterns_are_read() {
         ("({a = 1}) => a", "(=> ({a:a=1}) {return a})"),
         ("[[a] = [1]] = b", "(= [[a]=[1]] b)"),
         ("for (const [k, v] of m) ;", "for Const [k v] of m ;"),
+    ] {
+        assert_eq!(read(source), tree, "{source}");
+    }
+}
+
+#[test]
+fn classes_are_read() {
+    for (source, tree) in [
+        ("class A {}", "(classA [])"),
+        (
+            "class B extends a.b { x = 1; static y; get z() { return super.z } }",
+            "(classB < a.b [field x {return 1}, static field y {return _}, get z {return super.z}])",
+        ),
+        (
+            "x = class { static() {} get() {} static = 1; 'a b'() {} [k]() {} }",
+            "(= x (class [static {}, get {}, field static {return 1}, a b {}, [k] {}]))",
+        ),
     ] {
         assert_eq!(read(source), tree, "{source}");
     }
