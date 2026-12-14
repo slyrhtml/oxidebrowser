@@ -1,13 +1,14 @@
 //! A realm: one set of globals that scripts run against, and the limits that
 //! keep a script from taking the program down with it.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{any::Any, collections::HashMap, sync::Arc};
 
 use crate::{
     SyntaxError,
-    ast::{Name, Program, Text},
+    ast::{Name, Text},
     builtins,
     eval::{Abort, Eval},
+    host::{Host, HostValue},
     value::{Kind, Object, ObjectId, Scope, ScopeId, Slot, Value, lossy, text},
 };
 
@@ -118,19 +119,60 @@ impl Realm {
     /// outside functions, written as a console would show it.
     pub fn run(&mut self, source: &str) -> Result<String, ScriptError> {
         let program = crate::parse(source).map_err(ScriptError::Syntax)?;
+        self.on_script_thread(|interp| {
+            interp.run_program(&program)?;
+            let last = std::mem::replace(&mut interp.last, Value::Undefined);
+            Ok(interp.inspect(&last))
+        })
+    }
+
+    /// Gives scripts a way to the program running them; see [`Host`]. To be
+    /// done once, before any other script runs.
+    pub fn attach(&mut self, prelude: &str, host: Box<dyn Host>) -> Result<(), ScriptError> {
+        let program = crate::parse(prelude).map_err(ScriptError::Syntax)?;
+        self.interp.host = Some(host);
+        self.on_script_thread(|interp| {
+            interp.run_program(&program)?;
+            let function = std::mem::replace(&mut interp.last, Value::Undefined);
+            interp.attach(&function)
+        })
+    }
+
+    /// Calls one of the functions the prelude returned.
+    pub fn invoke(
+        &mut self,
+        entry: &str,
+        arguments: &[HostValue],
+    ) -> Result<HostValue, ScriptError> {
+        self.on_script_thread(|interp| interp.invoke(entry, arguments))
+    }
+
+    /// The host, if it is a `T`.
+    pub fn host_mut<T: Host>(&mut self) -> Option<&mut T> {
+        let host: &mut dyn Any = self.interp.host.as_deref_mut()?;
+        host.downcast_mut()
+    }
+
+    /// Changes how many steps each run or call from now on may take.
+    pub fn set_step_limit(&mut self, steps: u64) {
+        self.interp.limits.steps = steps;
+    }
+
+    fn on_script_thread<T: Send>(
+        &mut self,
+        work: impl FnOnce(&mut Interp) -> Eval<T> + Send,
+    ) -> Result<T, ScriptError> {
         let interp = &mut self.interp;
+        let failed = |message| ScriptError::Thrown { message, line: 1 };
         std::thread::scope(|scope| {
             let thread = std::thread::Builder::new()
                 .name("script".to_owned())
                 .stack_size(STACK);
-            match thread.spawn_scoped(scope, || interp.run(&program)) {
+            match thread.spawn_scoped(scope, || interp.enter_script(work)) {
                 Ok(running) => running
                     .join()
                     .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-                Err(error) => Err(ScriptError::Thrown {
-                    message: format!("the script could not start: {error}"),
-                    line: 1,
-                }),
+                Err(error) => Err(failed(format!("the script could not start: {error}"))),
             }
         })
     }
@@ -196,6 +238,10 @@ pub(crate) struct Interp {
     pub last: Value,
     /// Names already turned into property keys.
     keys: HashMap<Name, Text>,
+    /// What the prelude's functions reach.
+    pub host: Option<Box<dyn Host>>,
+    /// What the prelude returned.
+    pub entries: Option<ObjectId>,
 }
 
 /// The root scope, where top-level `let` and `const` live.
@@ -242,33 +288,39 @@ impl Interp {
                 | 1,
             last: Value::Undefined,
             keys: HashMap::new(),
+            host: None,
+            entries: None,
         };
         builtins::install(&mut interp);
         interp
     }
 
-    fn run(&mut self, program: &Program) -> Result<String, ScriptError> {
+    /// Sets the limits up anew, does `work` and reports how it went.
+    fn enter_script<T>(
+        &mut self,
+        work: impl FnOnce(&mut Interp) -> Eval<T>,
+    ) -> Result<T, ScriptError> {
         self.stack_base = stack_address();
         self.steps_left = self.limits.steps;
         self.calls = 0;
         self.line = 1;
         self.last = Value::Undefined;
         self.joining.clear();
-        let ran = self.run_program(program);
-        // Writing out what happened may call into the script once more.
-        self.steps_left = 100_000;
-        self.calls = 0;
-        match ran {
-            Ok(()) => {
-                let last = std::mem::replace(&mut self.last, Value::Undefined);
-                Ok(self.inspect(&last))
+        let done = work(self);
+        match done {
+            Ok(value) => Ok(value),
+            Err(Abort::Throw(value, line)) => {
+                // Writing out what was thrown may call into the script.
+                self.steps_left = 100_000;
+                self.calls = 0;
+                let message = self.describe_thrown(&value);
+                Err(ScriptError::Thrown { message, line })
             }
-            Err(Abort::Throw(value, line)) => Err(ScriptError::Thrown {
-                message: self.describe_thrown(&value),
-                line,
-            }),
             Err(Abort::Stop(limit, line)) => Err(ScriptError::Stopped { limit, line }),
-            Err(Abort::ShortCircuit) => Ok("undefined".to_owned()),
+            Err(Abort::ShortCircuit) => Err(ScriptError::Thrown {
+                message: "a `?.` escaped its chain".to_owned(),
+                line: self.line,
+            }),
         }
     }
 

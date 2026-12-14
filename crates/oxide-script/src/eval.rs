@@ -917,7 +917,7 @@ impl Interp {
     }
 
     /// Makes the function value of a function written in the script.
-    fn closure(
+    pub(crate) fn closure(
         &mut self,
         function: &Arc<Function>,
         scope: ScopeId,

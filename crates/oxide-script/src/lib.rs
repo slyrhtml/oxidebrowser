@@ -27,6 +27,7 @@
 mod ast;
 mod builtins;
 mod eval;
+mod host;
 mod lexer;
 mod ops;
 mod parser;
@@ -39,6 +40,7 @@ mod tests;
 mod value;
 
 pub use ast::*;
+pub use host::{Host, HostValue};
 pub use parser::parse;
 pub use realm::{Level, Limit, Limits, Realm, ScriptError};
 

@@ -1,6 +1,6 @@
 //! What scripts do when run.
 
-use crate::{Limit, Limits, Realm, ScriptError};
+use crate::{Host, HostValue, Limit, Limits, Realm, ScriptError};
 
 /// Runs each script in a realm of its own and compares what it came to.
 fn check(cases: &[(&str, &str)]) {
@@ -708,4 +708,66 @@ fn recursion_ends_in_an_error_and_not_a_crash() {
     check(&[(&tall, "1900")]);
     let caught = "let n = 0; function f() { n++; f() } try { f() } catch (e) { [e.name, n > 100] }";
     check(&[(caught, "[ 'RangeError', true ]")]);
+}
+
+#[derive(Default)]
+struct Notes {
+    taken: Vec<String>,
+}
+
+impl Host for Notes {
+    fn call(&mut self, operation: &str, arguments: &[HostValue]) -> Result<HostValue, String> {
+        match (operation, arguments) {
+            ("note", [HostValue::String(note)]) => {
+                self.taken.push(note.clone());
+                Ok(HostValue::Number(self.taken.len() as f64))
+            }
+            ("list", []) => Ok(HostValue::List(
+                self.taken.iter().cloned().map(HostValue::String).collect(),
+            )),
+            _ => Err(format!("cannot {operation}")),
+        }
+    }
+}
+
+#[test]
+fn a_prelude_reaches_its_host_and_scripts_do_not() {
+    let prelude = "(function (host, compile) {
+        globalThis.note = text => host('note', String(text));
+        globalThis.notes = () => host('list');
+        const handlers = [];
+        globalThis.on = body => handlers.push(compile(body));
+        return { fire: value => handlers.map(f => f(value) || 0), fail: () => host('nothing') };
+    })";
+    let mut realm = Realm::new();
+    realm.attach(prelude, Box::new(Notes::default())).unwrap();
+    assert_eq!(
+        realm.run("[note('a'), note(2), notes()]"),
+        Ok("[ 1, 2, [ 'a', '2' ] ]".to_owned())
+    );
+    assert_eq!(
+        realm.run("typeof host + typeof compile"),
+        Ok("'undefinedundefined'".to_owned())
+    );
+    realm.run("on('note(event); return 7')").unwrap();
+    assert_eq!(
+        realm.invoke("fire", &[HostValue::String("clicked".to_owned())]),
+        Ok(HostValue::List(vec![HostValue::Number(7.0)]))
+    );
+    assert_eq!(
+        realm.host_mut::<Notes>().unwrap().taken,
+        ["a", "2", "clicked"]
+    );
+    match realm.invoke("fail", &[]) {
+        Err(ScriptError::Thrown { message, .. }) => {
+            assert_eq!(message, "uncaught TypeError: cannot nothing");
+        }
+        other => panic!("{other:?}"),
+    }
+    // A handler's text cannot say more than the body of a function.
+    assert!(realm.run("on('}); note(1); (function () {')").is_err());
+    assert!(
+        realm.run("note({})").is_ok(),
+        "objects are written as text first"
+    );
 }
