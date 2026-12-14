@@ -291,8 +291,21 @@ fn hints(doc: &Document, node: NodeId, drawing: bool) -> Vec<Declaration> {
     match name {
         "font" => hint("color", element.attr("color")),
         "body" => hint("color", element.attr("text")),
-        "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "td" | "th" | "tr" => {
+        "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
             hint("text-align", element.attr("align"));
+        }
+        "div" | "td" | "th" | "tr" | "thead" | "tbody" | "tfoot" => {
+            // These align the boxes inside them too.
+            let align =
+                element
+                    .attr("align")
+                    .map(|v| match v.trim().to_ascii_lowercase().as_str() {
+                        "left" => "-webkit-left".to_owned(),
+                        "center" | "middle" => "-webkit-center".to_owned(),
+                        "right" => "-webkit-right".to_owned(),
+                        other => other.to_owned(),
+                    });
+            hint("text-align", align.as_deref());
         }
         "img" => hint("float", element.attr("align")),
         "table" => match element.attr("align") {

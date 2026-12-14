@@ -226,7 +226,9 @@ cut off.
 `dense` is ignored past 2000 items.
 
 Tables: automatic column widths, `colspan`, `rowspan`, captions, header and
-footer groups, and the old presentational attributes. Border collapsing is
+footer groups, and the old presentational attributes. A table grows to satisfy
+percentage columns. `<center>` and `align` place narrower child boxes as well as
+lines of text. Border collapsing is
 approximated by dropping doubled edges. Column elements and fixed table layout
 are ignored. Pages without a doctype get one quirk, that tables reset inherited
 text styles; other quirks mode behavior is not implemented.

@@ -803,3 +803,39 @@ fn a_query_container_is_not_sized_by_what_is_in_it() {
         .into();
     assert_eq!(sizes, [(0.0, 0.0), (396.0, 0.0), (396.0, 0.0)]);
 }
+
+#[test]
+fn center_and_align_move_boxes_as_well_as_text() {
+    let result = run(
+        "div { width: 100px; height: 10px } center div { text-align: left }
+         #wrap { width: auto; height: auto } #own { margin-left: 0 }
+         #auto { margin: 0 auto } table { border-spacing: 0 } td { padding: 0; width: 50px }",
+        "<center><div id=a></div><div id=own></div><div id=auto></div>
+         <form><table id=t><tr><td>x</table></form></center>
+         <div id=wrap align=right><div id=r></div></div>
+         <div id=wrap2 style='text-align: center; width: auto'><div id=plain></div></div>",
+    );
+    assert_eq!(rect(&result, "a").x, 150.0);
+    assert_eq!(rect(&result, "own").x, 150.0, "a zero margin is not auto");
+    assert_eq!(rect(&result, "auto").x, 150.0);
+    assert_eq!(rect(&result, "t").x, 175.0);
+    assert_eq!(rect(&result, "r").x, 300.0);
+    assert_eq!(
+        rect(&result, "plain").x,
+        0.0,
+        "plain text-align moves no box"
+    );
+}
+
+#[test]
+fn a_table_grows_until_percentage_columns_can_be_met() {
+    let result = run(
+        "table { border-spacing: 0 } td { padding: 0 }",
+        "<table id=t><tr><td width=25%>a<td id=mid>0123456789012345678901234567890123456789
+         <td width=25% id=last>b</table>",
+    );
+    // The middle 200px are the half that the other two leave.
+    assert_eq!(rect(&result, "t").width, 400.0);
+    assert_eq!(rect(&result, "mid").width, 200.0);
+    assert_eq!(rect(&result, "last").width, 100.0);
+}

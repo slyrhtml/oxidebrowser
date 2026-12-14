@@ -324,6 +324,9 @@ pub struct ComputedStyle {
     pub font_family: FontFamily,
     pub line_height: LineHeight,
     pub text_align: TextAlign,
+    /// Whether `text_align` places child boxes as well as lines, as
+    /// `<center>` and the `align` attribute do.
+    pub align_blocks: bool,
     pub white_space: WhiteSpace,
     /// How far the first line of a block starts from its edge.
     pub text_indent: Length,
@@ -395,6 +398,7 @@ impl ComputedStyle {
             font_family: FontFamily::Serif,
             line_height: LineHeight::Normal,
             text_align: TextAlign::Left,
+            align_blocks: false,
             white_space: WhiteSpace::Normal,
             text_indent: Length::ZERO,
             visible: true,
@@ -448,6 +452,7 @@ impl ComputedStyle {
             font_family: parent.font_family,
             line_height: parent.line_height,
             text_align: parent.text_align,
+            align_blocks: parent.align_blocks,
             white_space: parent.white_space,
             text_indent: parent.text_indent,
             visible: parent.visible,

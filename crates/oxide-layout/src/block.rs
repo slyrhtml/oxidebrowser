@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use oxide_dom::NodeId;
 use oxide_style::{
-    Clear, ComputedStyle, ContainerSizes, ContainerType, Edges, Float, Length, Position,
+    Clear, ComputedStyle, ContainerSizes, ContainerType, Edges, Float, Length, Position, TextAlign,
 };
 
 use crate::{
@@ -56,6 +56,23 @@ pub(crate) fn padding(style: &ComputedStyle, containing_width: f32) -> Edges<f32
         right: side(style.padding.right),
         bottom: side(style.padding.bottom),
         left: side(style.padding.left),
+    }
+}
+
+/// How far the parent's alignment moves a child box of this width to the
+/// right.
+fn placement(parent: &ComputedStyle, child: &ComputedStyle, width: f32, room: f32) -> f32 {
+    let (Some(left), Some(right)) = (child.margin.left, child.margin.right) else {
+        return 0.0;
+    };
+    if !parent.align_blocks {
+        return 0.0;
+    }
+    let spare = room - width - left.resolve(room) - right.resolve(room);
+    match parent.text_align {
+        TextAlign::Left => 0.0,
+        TextAlign::Center => spare.max(0.0) / 2.0,
+        TextAlign::Right => spare.max(0.0),
     }
 }
 
@@ -377,6 +394,14 @@ impl<'a, 't> Context<'a, 't> {
                     }
                     let start = self.mark();
                     let mut fragment = self.block(child, left, top, room, Forced::default(), false);
+                    // `<center>` and `align` move narrower boxes over, unless
+                    // their own margins say where they go.
+                    let dx = placement(style, &child.style, fragment.rect.width, room.width);
+                    if dx > 0.0 {
+                        fragment.translate(dx, 0.0);
+                        let end = self.mark();
+                        self.shift(start, end, dx, 0.0);
+                    }
                     cursor = fragment.rect.bottom();
                     previous = collapsed_bottom(child, width);
                     // Relative positioning moves the box but not its place.

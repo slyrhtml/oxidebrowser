@@ -12,6 +12,8 @@ use crate::{
 
 /// Most columns a table may have.
 const MAX_COLUMNS: usize = 1000;
+/// More than any viewport: what a table asks for that wants all there is.
+const WIDEST: f32 = 100_000.0;
 
 struct Cell<'t> {
     node: &'t LayoutBox,
@@ -223,6 +225,31 @@ fn widen(columns: &mut [Column], wanted: f32, part: impl Fn(&mut Column) -> &mut
     }
 }
 
+/// The width at which every column can have its unwrapped width, those with
+/// a percentage being that share of the whole.
+fn percentage_width(columns: &[Column]) -> f32 {
+    let mut wanted: f32 = columns.iter().map(|c| c.max).sum();
+    let (mut share, mut rest) = (0.0_f32, 0.0);
+    for column in columns {
+        match column.percent {
+            Some(percent) if percent > 0.0 => {
+                share += percent;
+                wanted = wanted.max(column.max * 100.0 / percent);
+            }
+            _ => rest += column.max,
+        }
+    }
+    if share > 0.0 && rest > 0.0 {
+        // With nothing left over for the others, as wide as there is room.
+        wanted = wanted.max(if share < 100.0 {
+            rest * 100.0 / (100.0 - share)
+        } else {
+            WIDEST
+        });
+    }
+    wanted.min(WIDEST)
+}
+
 /// Divides `width` between the columns.
 fn distribute(columns: &[Column], width: f32) -> Vec<f32> {
     let mut widths: Vec<f32> = columns.iter().map(|c| c.min).collect();
@@ -367,7 +394,7 @@ impl<'t> Context<'_, 't> {
             (columns.len() + 1) as f32 * gap
         };
         let mut min: f32 = columns.iter().map(|c| c.min).sum::<f32>() + gaps;
-        let mut max: f32 = columns.iter().map(|c| c.max).sum::<f32>() + gaps;
+        let mut max: f32 = percentage_width(&columns) + gaps;
         for caption in &grid.captions {
             let (narrowest, _) = self.outer_widths(caption);
             min = min.max(narrowest);

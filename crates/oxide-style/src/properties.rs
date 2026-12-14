@@ -459,7 +459,10 @@ fn copy(name: &str, from: &ComputedStyle, to: &mut ComputedStyle) {
         "font-style" => to.italic = from.italic,
         "font-family" => to.font_family = from.font_family,
         "line-height" => to.line_height = from.line_height,
-        "text-align" => to.text_align = from.text_align,
+        "text-align" => {
+            to.text_align = from.text_align;
+            to.align_blocks = from.align_blocks;
+        }
         "white-space" => to.white_space = from.white_space,
         "text-indent" => to.text_indent = from.text_indent,
         "transform" | "-webkit-transform" | "translate" | "scale" => {
@@ -722,12 +725,17 @@ fn set(style: &mut ComputedStyle, name: &str, value: &[Token], context: Context<
             }
         }
         "text-align" => {
-            style.text_align = match word? {
+            let word = word?;
+            let unprefixed = word
+                .strip_prefix("-webkit-")
+                .or_else(|| word.strip_prefix("-moz-"));
+            style.text_align = match unprefixed.unwrap_or(word) {
                 "left" | "start" | "justify" => TextAlign::Left,
-                "center" | "-webkit-center" => TextAlign::Center,
+                "center" => TextAlign::Center,
                 "right" | "end" => TextAlign::Right,
                 _ => return None,
-            }
+            };
+            style.align_blocks = unprefixed.is_some();
         }
         "white-space" => {
             style.white_space = match word? {

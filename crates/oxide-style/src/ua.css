@@ -49,9 +49,9 @@ i, em, cite, var, dfn, address { font-style: italic }
 code, kbd, samp, tt, pre, listing, xmp, plaintext { font-family: monospace }
 pre, listing, xmp, plaintext { white-space: pre; margin: 1em 0 }
 nobr { white-space: nowrap }
-th, caption, center { text-align: center }
+th, caption { text-align: center }
+center { text-align: -webkit-center }
 th { font-weight: bold }
-center { display: block }
 
 a:link { color: #0000ee; text-decoration: underline }
 u, ins { text-decoration: underline }
