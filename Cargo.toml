@@ -10,6 +10,7 @@ members = [
     "crates/oxide-layout",
     "crates/oxide-network",
     "crates/oxide-paint",
+    "crates/oxide-script",
     "crates/oxide-style",
     "crates/oxide-svg",
     "tests/fuzz",
@@ -27,6 +28,7 @@ publish = false
 oxide-css = { path = "crates/oxide-css" }
 oxide-dom = { path = "crates/oxide-dom" }
 oxide-paint = { path = "crates/oxide-paint" }
+oxide-script = { path = "crates/oxide-script" }
 oxide-network = { path = "crates/oxide-network" }
 oxide-layout = { path = "crates/oxide-layout" }
 oxide-gpu = { path = "crates/oxide-gpu" }

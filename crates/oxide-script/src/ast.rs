@@ -1,0 +1,288 @@
+//! The syntax tree.
+
+use std::sync::Arc;
+
+/// An identifier or property name.
+pub type Name = Arc<str>;
+/// The value of a string, in UTF-16 code units as the language counts them. It
+/// may hold half a surrogate pair, which Rust's `str` cannot.
+pub type Text = Arc<[u16]>;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Program {
+    pub body: Vec<Stmt>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stmt {
+    pub kind: StmtKind,
+    /// The line it starts on, for errors met while running.
+    pub line: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeclKind {
+    Var,
+    Let,
+    Const,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Declarator {
+    pub name: Name,
+    pub value: Option<Expr>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum StmtKind {
+    Expr(Expr),
+    Declare(DeclKind, Vec<Declarator>),
+    /// A function declaration; the function has a name.
+    Function(Arc<Function>),
+    Return(Option<Expr>),
+    If {
+        test: Expr,
+        then: Box<Stmt>,
+        other: Option<Box<Stmt>>,
+    },
+    /// `for (init; test; update)`.
+    For {
+        init: Option<Box<Stmt>>,
+        test: Option<Expr>,
+        update: Option<Expr>,
+        body: Box<Stmt>,
+    },
+    /// `for (… in …)` and `for (… of …)`.
+    ForEach {
+        /// `false` for `in`.
+        of: bool,
+        /// `None` if the target is not declared here.
+        declared: Option<DeclKind>,
+        /// A name or a member.
+        target: Expr,
+        object: Expr,
+        body: Box<Stmt>,
+    },
+    While {
+        test: Expr,
+        body: Box<Stmt>,
+    },
+    DoWhile {
+        body: Box<Stmt>,
+        test: Expr,
+    },
+    /// With the label of what to leave, if written.
+    Break(Option<Name>),
+    Continue(Option<Name>),
+    Labelled {
+        label: Name,
+        body: Box<Stmt>,
+    },
+    Throw(Expr),
+    Try {
+        block: Vec<Stmt>,
+        handler: Option<Catch>,
+        finalizer: Option<Vec<Stmt>>,
+    },
+    Switch {
+        value: Expr,
+        cases: Vec<Case>,
+    },
+    Block(Vec<Stmt>),
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Catch {
+    pub name: Option<Name>,
+    pub body: Vec<Stmt>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Case {
+    /// `None` for `default`.
+    pub test: Option<Expr>,
+    pub body: Vec<Stmt>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Function {
+    pub name: Option<Name>,
+    pub parameters: Vec<Parameter>,
+    pub rest: Option<Name>,
+    /// An arrow with an expression for a body returns it.
+    pub body: Vec<Stmt>,
+    /// Arrows take `this` and `arguments` from around them.
+    pub arrow: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Parameter {
+    pub name: Name,
+    pub default: Option<Expr>,
+}
+
+/// An element of an array or an argument, perhaps written `...value`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    pub value: Expr,
+    pub spread: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Key {
+    Fixed(Text),
+    Computed(Box<Expr>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Property {
+    Pair {
+        key: Key,
+        value: Expr,
+    },
+    /// `get key() {}`, or with `set`, `set key(value) {}`.
+    Accessor {
+        key: Key,
+        set: bool,
+        function: Arc<Function>,
+    },
+    Spread(Expr),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnaryOp {
+    Minus,
+    Plus,
+    Not,
+    BitNot,
+    TypeOf,
+    Void,
+    Delete,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinaryOp {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Remainder,
+    Power,
+    Equal,
+    NotEqual,
+    StrictEqual,
+    StrictNotEqual,
+    Less,
+    LessOrEqual,
+    Greater,
+    GreaterOrEqual,
+    In,
+    InstanceOf,
+    ShiftLeft,
+    ShiftRight,
+    ShiftRightUnsigned,
+    BitAnd,
+    BitOr,
+    BitXor,
+}
+
+/// Operators that may leave their right side alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogicalOp {
+    And,
+    Or,
+    /// `??`
+    Coalesce,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssignOp {
+    Set,
+    Apply(BinaryOp),
+    /// `&&=`, `||=` and `??=`.
+    Logical(LogicalOp),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum MemberKey {
+    Name(Name),
+    Computed(Box<Expr>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Expr {
+    Number(f64),
+    String(Text),
+    /// There is one more piece of text than there are values.
+    Template {
+        pieces: Vec<Text>,
+        values: Vec<Expr>,
+    },
+    Boolean(bool),
+    Null,
+    This,
+    Name(Name),
+    /// A regular expression literal, as written. Nothing checks the pattern
+    /// yet.
+    RegExp {
+        pattern: Arc<str>,
+        flags: Arc<str>,
+    },
+    /// `None` is a hole.
+    Array(Vec<Option<Item>>),
+    Object(Vec<Property>),
+    Function(Arc<Function>),
+    Unary {
+        op: UnaryOp,
+        value: Box<Expr>,
+    },
+    /// `++` and `--`.
+    Update {
+        increment: bool,
+        prefix: bool,
+        target: Box<Expr>,
+    },
+    Binary {
+        op: BinaryOp,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    Logical {
+        op: LogicalOp,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    Assign {
+        op: AssignOp,
+        /// A name or a member.
+        target: Box<Expr>,
+        value: Box<Expr>,
+    },
+    Conditional {
+        test: Box<Expr>,
+        then: Box<Expr>,
+        other: Box<Expr>,
+    },
+    Call {
+        callee: Box<Expr>,
+        arguments: Vec<Item>,
+        /// Written `?.(`.
+        optional: bool,
+    },
+    New {
+        callee: Box<Expr>,
+        arguments: Vec<Item>,
+    },
+    Member {
+        object: Box<Expr>,
+        key: MemberKey,
+        /// Written `?.`.
+        optional: bool,
+    },
+    /// A chain with `?.` in it, all of which is skipped when one finds
+    /// nothing.
+    OptionalChain(Box<Expr>),
+    /// The comma operator.
+    Sequence(Vec<Expr>),
+}

@@ -6,7 +6,7 @@
 | 1 | Native application shell | done (tested on macOS only) |
 | 2 | First independent page renderer | done (run on macOS only) |
 | 3 | Wider HTML and CSS | in progress |
-| 4 | Oxide Script and dynamic documents | planned |
+| 4 | Oxide Script and dynamic documents | in progress |
 | 5 | Security and persistence | planned |
 | 6 | Browser features | planned |
 | 7 | Optional AI | planned |
@@ -27,3 +27,12 @@ properties, whole selectors in `:is()`, `:where()` and `:not()`,
 
 Not done: transforms that turn or resize, SVG text, clipping and masks,
 incremental layout and coverage-guided fuzzing.
+
+## Phase 4
+
+Done: a lexer and parser for a subset of JavaScript
+([COMPATIBILITY.md](COMPATIBILITY.md#javascript)).
+
+Not done: running anything, the built-in objects, DOM bindings, events, timers,
+redrawing after a script changes the page, and reading classes, destructuring,
+`async`, generators and modules.

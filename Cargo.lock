@@ -2446,6 +2446,7 @@ dependencies = [
  "oxide-css",
  "oxide-engine",
  "oxide-html",
+ "oxide-script",
 ]
 
 [[package]]
@@ -2501,6 +2502,10 @@ dependencies = [
 
 [[package]]
 name = "oxide-policy"
+version = "0.1.0"
+
+[[package]]
+name = "oxide-script"
 version = "0.1.0"
 
 [[package]]

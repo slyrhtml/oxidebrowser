@@ -11,9 +11,28 @@ Status words: **implemented**, **partial**, **planned**, **unsupported**.
 | Layout | partial: block flow, inline text, lists, floats, flexbox, grid, tables, images, SVG, form controls, positioning, overflow; see below |
 | Networking | partial: HTTP/1.1, HTTPS, `file:`, `data:`; no cookies or cache |
 | Forms | partial, see below |
-| JavaScript | unsupported |
+| JavaScript | unsupported: a subset can be read, nothing runs, see below |
 | Web APIs | unsupported |
 | Media, DRM | unsupported |
+
+## JavaScript
+
+No script runs. Oxide Script reads the expressions and statements of ES5 with
+labels, getters and setters and regular expression literals, `let` and `const`,
+arrow functions, template literals, default and rest parameters, spread,
+shorthand and computed keys, methods, `**`, `?.`, `??` and the logical
+assignments.
+
+It refuses classes, destructuring, `async` and `await`, generators, modules,
+`with`, tagged templates, `BigInt`, private names and escapes in identifiers.
+Regular expression patterns are not checked, and some errors the standard
+requires before a script runs, such as a `let` name declared twice, are not
+reported.
+
+On 14 December 2026 it read 15 of 36 scripts: 7 of 8 popular libraries (not
+Vue) and 8 of 28 scripts from MDN, GitHub, Tailwind, rust-lang.org and
+Wikipedia. Most of the rest are modules or use destructuring or classes.
+Reading a script says nothing about running it. Test262 has not been run.
 
 ## HTML parser
 
