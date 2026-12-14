@@ -40,7 +40,9 @@ never reach privileged browser capabilities.
   Unlike other browsers Oxide checks no CORS headers, so a page can read what a
   module from another server exports, including one on the local network. Time, memory,
   recursion, nodes and tree depth are limited, and a panic in the interpreter is
-  caught. Content Security Policy is **not** honoured, so injected script that a
+  caught. Regular expressions from a page are matched by a backtracking engine
+  whose work counts against the script and whose memory is capped, so a pattern
+  that backtracks without end is stopped. Content Security Policy is **not** honoured, so injected script that a
   policy would block does run. Do not turn scripts on for a page you would not
   trust.
 - `oxide --script` runs a file you name. A script can compute, write to the

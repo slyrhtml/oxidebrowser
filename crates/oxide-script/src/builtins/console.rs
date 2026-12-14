@@ -140,13 +140,12 @@ impl Interp {
                 let colon = if message.is_empty() { "" } else { ": " };
                 let _ = write!(out, "{name}{colon}{message}");
             }
-            Kind::RegExp => {
-                let mut part = |name: &str| match self.peek(id, name) {
-                    Some(Value::String(value)) => lossy(&value),
-                    _ => String::new(),
-                };
-                let (source, flags) = (part("source"), part("flags"));
-                let _ = write!(out, "/{source}/{flags}");
+            Kind::RegExp(regex) => {
+                let letters = crate::regexp::Flags::NAMES
+                    .iter()
+                    .filter(|(letter, _)| regex.flags.get(*letter));
+                let letters: String = letters.map(|(letter, _)| *letter).collect();
+                let _ = write!(out, "/{}/{letters}", lossy(&regex.source));
             }
             Kind::Promise(data) => {
                 let (how, value) = match &data.state {

@@ -14,6 +14,7 @@ use crate::{
     eval::{Abort, Eval},
     host::{Host, HostValue},
     modules::{Record, Wanted},
+    regexp::Regex,
     value::{Kind, Object, ObjectId, Private, Scope, ScopeId, Slot, Value, lossy, text},
 };
 
@@ -227,7 +228,7 @@ pub(crate) struct Interp {
     pub global: ObjectId,
     pub protos: Protos,
     pub limits: Limits,
-    steps_left: u64,
+    pub steps_left: u64,
     /// Bytes asked for since what is held was last added up.
     allocated: usize,
     /// How many calls are under way.
@@ -244,6 +245,8 @@ pub(crate) struct Interp {
     pub last: Value,
     /// Names already turned into property keys.
     keys: HashMap<Name, Text>,
+    /// Patterns already compiled, by their text and flags.
+    pub regexps: HashMap<(Text, Text), Arc<Regex>>,
     /// What the prelude's functions reach.
     pub host: Option<Box<dyn Host>>,
     /// What the prelude returned.
@@ -311,6 +314,7 @@ impl Interp {
             random: 1,
             last: Value::Undefined,
             keys: HashMap::new(),
+            regexps: HashMap::new(),
             host: None,
             entries: None,
             jobs: VecDeque::new(),
@@ -414,6 +418,13 @@ impl Interp {
         self.allocated = 0;
         let mut strings = std::collections::HashSet::new();
         let mut held = 0usize;
+        // Each compiled pattern once, however many objects share it.
+        let mut patterns = std::collections::HashSet::new();
+        for regex in self.regexps.values() {
+            if patterns.insert(Arc::as_ptr(regex)) {
+                held += regex.bytes();
+            }
+        }
         let mut string = |value: &Value| match value {
             Value::String(units) if strings.insert(Arc::as_ptr(units).cast::<u16>()) => {
                 units.len() * 2
@@ -444,6 +455,11 @@ impl Interp {
                     }
                     State::Fulfilled(value) | State::Rejected(value) => held += string(value),
                 },
+                Kind::RegExp(regex) => {
+                    if patterns.insert(Arc::as_ptr(regex)) {
+                        held += regex.bytes();
+                    }
+                }
                 _ => {}
             }
         }

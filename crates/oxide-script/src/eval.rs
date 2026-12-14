@@ -998,7 +998,7 @@ impl Interp {
             Expr::This => self.this_of(frame)?,
             Expr::Name(name) => self.read_name(frame, name)?,
             Expr::Template { pieces, values } => self.eval_template(frame, pieces, values)?,
-            Expr::RegExp { pattern, flags } => self.regexp(pattern, flags),
+            Expr::RegExp { pattern, flags } => self.regexp(&text(pattern), &text(flags))?,
             Expr::Array(elements) => self.eval_array(frame, elements)?,
             Expr::Object(properties) => self.eval_object(frame, properties)?,
             Expr::Function(function) => self.eval_function(frame, function),

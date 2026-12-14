@@ -1,11 +1,11 @@
-//! `Function.prototype`, and the regular expression objects that cannot yet
+//! `Function.prototype`
 //! match anything.
 
 use super::arg;
 use crate::{
     eval::Eval,
     realm::Interp,
-    value::{Bound, Kind, Native, NativeFn, Object, Property, Value, lossy, text},
+    value::{Bound, Kind, Native, NativeFn, Object, Value, lossy, text},
 };
 
 pub(super) fn install(interp: &mut Interp) {
@@ -42,7 +42,6 @@ pub(super) fn install(interp: &mut Interp) {
         // The source is not kept.
         interp.string_value(text(&format!("function {name}() {{ [native code] }}")).to_vec())
     });
-    regexp(interp);
 }
 
 fn bind(interp: &mut Interp, this: Value, arguments: &[Value]) -> Eval<Value> {
@@ -58,47 +57,4 @@ fn bind(interp: &mut Interp, this: Value, arguments: &[Value]) -> Eval<Value> {
     let proto = Some(interp.protos.function);
     let made = interp.alloc(Object::new(proto, Kind::Bound(Box::new(bound))));
     Ok(Value::Object(made))
-}
-
-fn regexp(interp: &mut Interp) {
-    let prototype = interp.protos.regexp;
-    let refuse: NativeFn =
-        |interp, _, _| Err(interp.type_error("regular expressions are not supported yet"));
-    let native = Native {
-        call: refuse,
-        construct: Some(refuse),
-        name: "RegExp",
-        length: 2,
-    };
-    interp.constructor(native, prototype);
-    interp.method(prototype, "test", 1, refuse);
-    interp.method(prototype, "exec", 1, refuse);
-    interp.method(prototype, "toString", 0, |interp, this, _| {
-        let Value::Object(id) = this else {
-            return Err(interp.type_error("RegExp.prototype.toString needs an object"));
-        };
-        let mut part = |name: &str| {
-            let value = interp.get(id, &text(name))?;
-            interp.to_string(&value)
-        };
-        let (source, flags) = (part("source")?, part("flags")?);
-        let slash = text("/");
-        interp.string_value([&slash[..], &source, &slash, &flags].concat())
-    });
-}
-
-impl Interp {
-    /// The value of a regular expression literal.
-    pub(crate) fn regexp(&mut self, pattern: &str, flags: &str) -> Value {
-        let proto = Some(self.protos.regexp);
-        let made = self.alloc(Object::new(proto, Kind::RegExp));
-        self.define(made, text("source"), Property::hidden(Value::str(pattern)));
-        self.define(made, text("flags"), Property::hidden(Value::str(flags)));
-        let last = Property {
-            enumerable: false,
-            ..Property::plain(Value::Number(0.0))
-        };
-        self.define(made, text("lastIndex"), last);
-        Value::Object(made)
-    }
 }

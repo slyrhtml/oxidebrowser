@@ -387,8 +387,8 @@ pub enum Expr {
     Null,
     This,
     Name(Name),
-    /// A regular expression literal, as written. Nothing checks the pattern
-    /// yet.
+    /// A regular expression literal, as written. The pattern is checked
+    /// when it is evaluated.
     RegExp {
         pattern: Arc<str>,
         flags: Arc<str>,

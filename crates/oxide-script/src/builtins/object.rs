@@ -183,7 +183,7 @@ fn methods(interp: &mut Interp, prototype: ObjectId) {
                 Kind::Closure(_) | Kind::Native(_) | Kind::Bound(_) => "Function",
                 Kind::Arguments => "Arguments",
                 Kind::Error => "Error",
-                Kind::RegExp => "RegExp",
+                Kind::RegExp(_) => "RegExp",
                 Kind::Namespace(_) => "Module",
                 Kind::Boxed(Value::Boolean(_)) => "Boolean",
                 Kind::Boxed(Value::Number(_)) => "Number",

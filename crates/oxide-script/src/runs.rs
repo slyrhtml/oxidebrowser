@@ -541,14 +541,6 @@ fn strings() {
         ("'x'.repeat(-1)", "RangeError: not a count to repeat"),
         ("'x'.repeat(1e9)", "RangeError: the string is too long"),
         ("'x'.padStart(1e10)", "RangeError: the string is too long"),
-        (
-            "'a'.split(/,/)",
-            "TypeError: regular expressions are not supported yet",
-        ),
-        (
-            "/a/.test('a')",
-            "TypeError: regular expressions are not supported yet",
-        ),
     ]);
 }
 

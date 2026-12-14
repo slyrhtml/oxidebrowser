@@ -27,5 +27,11 @@ to documents ([ADR 0006](0006-dom-for-scripts.md)).
   that. Recursion that is too deep throws a `RangeError` it can catch. The
   interpreter measures the stack it has used, on a thread of its own, rather
   than guessing how large its frames are.
+- Regular expressions are Oxide's own too. The language's have back references
+  and lookbehind, which automaton-based libraries do not do, so a pattern is
+  compiled to a small program and matched by backtracking over UTF-16, with the
+  places to go back to kept in a list, not on the program's stack. The work
+  counts as script steps and the list has a fixed limit. The price is that some
+  patterns take exponential time until that limit ends them.
 - Built-in functions are plain Rust functions. Whatever one does for each
   element counts as steps, so a script cannot hide work inside one call.

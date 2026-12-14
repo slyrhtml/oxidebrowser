@@ -7,6 +7,7 @@ mod json;
 mod number;
 mod object;
 mod promise;
+mod regexp;
 mod string;
 
 pub(crate) use promise::{JOB_BYTES, Job, PromiseData, Reaction, State};
@@ -74,6 +75,7 @@ pub(crate) fn install(interp: &mut Interp) {
     console::install(interp);
     json::install(interp);
     promise::install(interp);
+    regexp::install(interp);
     errors(interp);
 }
 

@@ -32,13 +32,13 @@ incremental layout and coverage-guided fuzzing.
 
 Done: a lexer, parser and tree-walking interpreter for a subset of JavaScript,
 including classes, destructuring, `async` functions and modules, with the everyday
-built-in objects, `JSON`, promises and limits on time, memory and recursion, run
+built-in objects, regular expressions, `JSON`, promises and limits on time, memory and recursion, run
 by `oxide --script`; and, when turned on, page scripts with a small DOM, events,
 timers and redrawing ([COMPATIBILITY.md](COMPATIBILITY.md#javascript)). Test
 pages change their content through JavaScript, and a failing script does not
 take the browser down.
 
-Not done: regular expression matching, garbage collection, Test262, generators,
+Not done: garbage collection, Test262, generators,
 import maps, `await` outside functions, loading data from scripts, navigation from scripts, and
 trying real sites.
 

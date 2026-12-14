@@ -1,7 +1,7 @@
-//! `String` and `String.prototype`. Patterns are plain text: regular
-//! expressions cannot be matched yet.
+//! `String` and `String.prototype`. Where a pattern is a regular expression,
+//! the work is done in `regexp.rs`.
 
-use super::{arg, array::relative};
+use super::{arg, array::relative, regexp};
 use crate::{
     ast::Text,
     eval::Eval,
@@ -55,13 +55,10 @@ impl Interp {
         Ok(value)
     }
 
-    /// A pattern to look for, as text.
-    fn pattern(&mut self, value: &Value) -> Eval<Text> {
-        if value
-            .object()
-            .is_some_and(|id| matches!(self.object(id).kind, Kind::RegExp))
-        {
-            return Err(self.type_error("regular expressions are not supported yet"));
+    /// Text to look for, where a regular expression is not allowed.
+    fn plain_text(&mut self, value: &Value) -> Eval<Text> {
+        if self.regex_of(value).is_some() {
+            return Err(self.type_error("a regular expression cannot be looked for here"));
         }
         self.to_string(value)
     }
@@ -233,20 +230,20 @@ fn reading(interp: &mut Interp, prototype: ObjectId) {
     });
     interp.method(prototype, "includes", 1, |interp, this, arguments| {
         let value = interp.this_string(&this)?;
-        let wanted = interp.pattern(&arg(arguments, 0))?;
+        let wanted = interp.plain_text(&arg(arguments, 0))?;
         let from = interp.integer(&arg(arguments, 1))?;
         let from = from.clamp(0.0, value.len() as f64) as usize;
         Ok(Value::Boolean(find(&value, &wanted, from).is_some()))
     });
     interp.method(prototype, "startsWith", 1, |interp, this, arguments| {
         let value = interp.this_string(&this)?;
-        let wanted = interp.pattern(&arg(arguments, 0))?;
+        let wanted = interp.plain_text(&arg(arguments, 0))?;
         let from = relative(interp, &arg(arguments, 1), value.len(), 0)?;
         Ok(Value::Boolean(value[from..].starts_with(&wanted)))
     });
     interp.method(prototype, "endsWith", 1, |interp, this, arguments| {
         let value = interp.this_string(&this)?;
-        let wanted = interp.pattern(&arg(arguments, 0))?;
+        let wanted = interp.plain_text(&arg(arguments, 0))?;
         let end = relative(interp, &arg(arguments, 1), value.len(), value.len())?;
         Ok(Value::Boolean(value[..end].ends_with(&wanted)))
     });
@@ -345,11 +342,18 @@ fn making(interp: &mut Interp, prototype: ObjectId) {
     interp.method(prototype, "replaceAll", 2, |interp, this, arguments| {
         replace(interp, &this, arguments, true)
     });
-    for name in ["match", "matchAll", "search"] {
-        interp.method(prototype, name, 1, |interp, _, _| {
-            Err(interp.type_error("regular expressions are not supported yet"))
-        });
-    }
+    interp.method(prototype, "match", 1, |interp, this, arguments| {
+        let value = interp.this_string(&this)?;
+        regexp::string_match(interp, &value, &arg(arguments, 0))
+    });
+    interp.method(prototype, "matchAll", 1, |interp, this, arguments| {
+        let value = interp.this_string(&this)?;
+        regexp::string_match_all(interp, &value, &arg(arguments, 0))
+    });
+    interp.method(prototype, "search", 1, |interp, this, arguments| {
+        let value = interp.this_string(&this)?;
+        regexp::string_search(interp, &value, &arg(arguments, 0))
+    });
 }
 
 fn pad(interp: &mut Interp, this: &Value, arguments: &[Value], at_start: bool) -> Eval<Value> {
@@ -379,11 +383,14 @@ fn split(interp: &mut Interp, this: Value, arguments: &[Value]) -> Eval<Value> {
         limit => crate::ops::to_uint32(interp.to_number(&limit)?) as usize,
     };
     let between = arg(arguments, 0);
+    if let Some((_, regex)) = interp.regex_of(&between) {
+        return regexp::split(interp, &value, &regex, limit);
+    }
     let mut pieces = Vec::new();
     if matches!(between, Value::Undefined) {
         pieces.push(value.to_vec());
     } else {
-        let between = interp.pattern(&between)?;
+        let between = interp.to_string(&between)?;
         if between.is_empty() {
             interp.check_elements(value.len().min(limit))?;
             pieces.extend(value.iter().take(limit).map(|&unit| vec![unit]));
@@ -403,39 +410,13 @@ fn split(interp: &mut Interp, this: Value, arguments: &[Value]) -> Eval<Value> {
     interp.strings(pieces)
 }
 
-/// Writes a replacement, with `$$`, `$&`, `` $` `` and `$'` filled in.
-fn expand(into: &mut Vec<u16>, template: &[u16], whole: &[u16], at: usize, length: usize) {
-    let mut units = template.iter().copied().peekable();
-    while let Some(unit) = units.next() {
-        if unit != u16::from(b'$') {
-            into.push(unit);
-            continue;
-        }
-        let part = match units.peek().and_then(|&u| u8::try_from(u).ok()) {
-            Some(b'$') => &template[..0],
-            Some(b'&') => &whole[at..at + length],
-            Some(b'`') => &whole[..at],
-            Some(b'\'') => &whole[at + length..],
-            _ => {
-                into.push(unit);
-                continue;
-            }
-        };
-        if units.next() == Some(u16::from(b'$')) {
-            into.push(unit);
-        }
-        into.extend_from_slice(part);
-        // A runaway template is cut off; the caller reports the length.
-        if into.len() > crate::ops::MAX_LENGTH {
-            return;
-        }
-    }
-}
-
 fn replace(interp: &mut Interp, this: &Value, arguments: &[Value], all: bool) -> Eval<Value> {
     let value = interp.this_string(this)?;
-    let wanted = interp.pattern(&arg(arguments, 0))?;
     let with = arg(arguments, 1);
+    if let Some(found) = interp.regex_of(&arg(arguments, 0)) {
+        return regexp::replace(interp, &value, found, &with, all);
+    }
+    let wanted = interp.to_string(&arg(arguments, 0))?;
     let template = if interp.is_callable(&with) {
         None
     } else {
@@ -447,7 +428,10 @@ fn replace(interp: &mut Interp, this: &Value, arguments: &[Value], all: bool) ->
         interp.step(1 + (value.len() as u64 >> 12))?;
         result.extend_from_slice(&value[copied..at]);
         match &template {
-            Some(template) => expand(&mut result, template, &value, at, wanted.len()),
+            Some(template) => {
+                let whole = [at, at + wanted.len()];
+                regexp::expand(&mut result, template, &value, &whole, &[]);
+            }
             None => {
                 let found = Value::String(wanted.clone());
                 let arguments = [

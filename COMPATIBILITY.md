@@ -33,15 +33,23 @@ getters, setters, public and private fields and methods, static members and
 and methods, and `await` inside them. Modules: every form of `import` and
 `export` with live bindings and cycles, `import()` and `import.meta.url`.
 
+**Regular expressions**, matched by Oxide's own backtracking engine: classes,
+greedy and lazy repeats, groups (named ones too), back references, lookahead,
+lookbehind, `\b`, and the flags `d g i m s u y`. `exec`, `test`, `source`,
+`flags`, `lastIndex`, and `match`, `matchAll`, `replace`, `replaceAll`, `split`
+and `search` on strings. Not supported, and thrown as a `SyntaxError`: the `v`
+flag, `\p{...}` and groups that change flags. Ignoring case uses one-to-one case
+mappings, which is close to the standard's folding and not the same. A bad
+pattern is reported when the script reaches it, not before it runs, and
+`matchAll` gives an array, there being no iterators.
+
 **Built in.** `Object`, `Function` (`call`, `apply`, `bind`), `Array`, `String`,
 `Number`, `Boolean`, `Math`, `Error` and its four usual kinds, `parseInt`,
 `parseFloat`, `isNaN`, `isFinite`, `JSON`, `Promise`, `queueMicrotask` and
 `console`. These are not complete.
 
 **Missing.** `Date`, `Map`, `Set`, `Symbol`, iterators of
-your own, `eval` and the `Function` constructor. Regular expression
-literals are read, but their patterns are not checked and match nothing. String
-methods take plain text only.
+your own, `eval` and the `Function` constructor.
 
 **Not read at all**, and reported as such: generators, `for await`, `await`
 outside an `async` function (in a module too), import attributes, `with`,

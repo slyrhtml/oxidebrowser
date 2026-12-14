@@ -9,6 +9,7 @@ use crate::{
     builtins::PromiseData,
     eval::Eval,
     realm::Interp,
+    regexp::Regex,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -273,7 +274,7 @@ pub(crate) enum Kind {
     Error,
     /// A string, number or boolean as an object.
     Boxed(Value),
-    RegExp,
+    RegExp(Arc<Regex>),
     Promise(Box<PromiseData>),
     /// What `import * as` gives: a module's exports, in the order of their
     /// names.
