@@ -29,8 +29,12 @@ never reach privileged browser capabilities.
 - Passwords are masked on screen. They stay in ordinary memory, and nothing is
   saved.
 - Limits on resource size, nesting depth, attributes, selector length, `var()`
-  expansion, queued loads, and image count, dimensions and memory. No scripts
-  run.
+  expansion, queued loads, and image count, dimensions and memory. Pages run no
+  scripts.
+- `oxide --script` runs a file you name. A script can only compute and write to
+  the console: it is given no access to files or the network. Its steps, memory,
+  recursion, string and array sizes are limited. The limits are not a sandbox
+  for hostile code: the interpreter runs inside the browser process.
 - SVG is read by Oxide's HTML parser, not an XML one, so document type entities
   are never expanded and no other files are read. The shapes, `<use>` repeats,
   nesting, pixels and drawing work of a picture are all limited.

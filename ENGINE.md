@@ -66,6 +66,6 @@ incremental: every change redoes the whole document.
 
 ## Script
 
-No script runs yet. `oxide-script` can read a subset of JavaScript but is not
+Pages run no scripts yet. `oxide-script` runs a subset of JavaScript but is not
 connected to the engine. `<script>` is parsed and ignored, and `<noscript>`
 content is shown.

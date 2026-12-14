@@ -16,6 +16,16 @@ access to documents.
   never read as something else.
 - Nesting and tree height are bounded. The parser runs on a thread of its own,
   so that how much stack the caller has does not matter.
-- The first interpreter will walk the syntax tree. A bytecode, a garbage
-  collector and a compiler are separate later steps, to be taken on
-  measurements.
+- The first interpreter walks the syntax tree and looks names up as it goes. A
+  bytecode, a garbage collector and a compiler are separate later steps, to be
+  taken on measurements.
+- Objects and scopes live in lists and are named by their place in them. A
+  script can tie them into any shape, and no Rust ownership or `unsafe` is
+  involved. The price is that nothing is freed until the realm is, except a
+  scope that no function was made inside.
+- A script is stopped after too many steps or too much memory, and cannot catch
+  that. Recursion that is too deep throws a `RangeError` it can catch. The
+  interpreter measures the stack it has used, on a thread of its own, rather
+  than guessing how large its frames are.
+- Built-in functions are plain Rust functions. Whatever one does for each
+  element counts as steps, so a script cannot hide work inside one call.
