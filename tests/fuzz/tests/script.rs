@@ -1,6 +1,7 @@
 //! Damaged and nonsense scripts must be refused, not panic.
 
 use oxide_fuzz::{Random, run};
+use oxide_script::{Limits, Realm};
 
 const WORDS: &[&str] = &[
     "function",
@@ -115,5 +116,239 @@ fn damaged_scripts_are_refused_or_read() {
         let mut source = SCRIPT.as_bytes().to_vec();
         random.mutate(&mut source, WORDS);
         let _ = oxide_script::parse(&String::from_utf8_lossy(&source));
+    });
+}
+
+/// Values that tend to find the edges.
+const VALUES: &[&str] = &[
+    "0",
+    "1",
+    "-1",
+    "2.5",
+    "1e9",
+    "1e300",
+    "4294967295",
+    "NaN",
+    "-Infinity",
+    "''",
+    "'a'",
+    "'abcabc'",
+    "'10'",
+    "'😀'",
+    "'\\ud800'",
+    "'$&$`'",
+    "null",
+    "undefined",
+    "true",
+    "[]",
+    "[1, , 3]",
+    "[[2], 'b']",
+    "{}",
+    "{ length: 3, 1: 'x' }",
+    "{ length: 1e9 }",
+    "{ a: 1, b: [2] }",
+    "/a/g",
+    "Math",
+    "Object",
+    "Array.prototype",
+    "o",
+    "a",
+    "f",
+    "this",
+];
+
+const METHODS: &[&str] = &[
+    "at",
+    "bind",
+    "call",
+    "apply",
+    "charAt",
+    "charCodeAt",
+    "codePointAt",
+    "concat",
+    "endsWith",
+    "every",
+    "fill",
+    "filter",
+    "find",
+    "findIndex",
+    "findLast",
+    "flat",
+    "flatMap",
+    "forEach",
+    "includes",
+    "indexOf",
+    "join",
+    "lastIndexOf",
+    "localeCompare",
+    "map",
+    "padEnd",
+    "padStart",
+    "pop",
+    "push",
+    "reduce",
+    "reduceRight",
+    "repeat",
+    "replace",
+    "replaceAll",
+    "reverse",
+    "shift",
+    "slice",
+    "some",
+    "sort",
+    "splice",
+    "split",
+    "startsWith",
+    "substr",
+    "substring",
+    "toFixed",
+    "toString",
+    "toUpperCase",
+    "trim",
+    "unshift",
+    "valueOf",
+    "hasOwnProperty",
+    "test",
+    "exec",
+];
+
+const STATICS: &[&str] = &[
+    "Object.keys",
+    "Object.values",
+    "Object.entries",
+    "Object.assign",
+    "Object.create",
+    "Object.getPrototypeOf",
+    "Object.setPrototypeOf",
+    "Object.defineProperty",
+    "Object.defineProperties",
+    "Object.getOwnPropertyDescriptor",
+    "Object.getOwnPropertyNames",
+    "Object.freeze",
+    "Object.fromEntries",
+    "Array",
+    "Array.from",
+    "Array.of",
+    "new Array",
+    "String",
+    "String.fromCharCode",
+    "String.fromCodePoint",
+    "Number",
+    "parseInt",
+    "parseFloat",
+    "Math.max",
+    "Math.round",
+    "console.log",
+    "new Error",
+    "new String",
+];
+
+const BODIES: &[&str] = &[
+    "return x",
+    "return x > y",
+    "throw x",
+    "a.push(x)",
+    "a.length = 0",
+    "a.length = 50",
+    "Object.freeze(a)",
+    "o[x] = y",
+    "return f(x)",
+    "return this",
+    "return { valueOf: f, toString: f }",
+    "delete a[0]",
+    "a.sort(f)",
+];
+
+const OPERATORS: &[&str] = &[
+    "+",
+    "-",
+    "*",
+    "/",
+    "%",
+    "**",
+    "==",
+    "===",
+    "<",
+    ">=",
+    "in",
+    "instanceof",
+    "<<",
+    ">>>",
+    "&",
+    "??",
+    "&&",
+    "=",
+    "+=",
+];
+
+fn value(random: &mut Random, depth: usize) -> String {
+    if depth > 2 || random.chance(2) {
+        return (*random.pick(VALUES)).to_owned();
+    }
+    let depth = depth + 1;
+    let list = |random: &mut Random| {
+        let items: Vec<_> = (0..random.below(4)).map(|_| value(random, depth)).collect();
+        items.join(", ")
+    };
+    match random.below(8) {
+        0 => format!(
+            "({}).{}({})",
+            value(random, depth),
+            random.pick(METHODS),
+            list(random)
+        ),
+        1 => format!("{}({})", random.pick(STATICS), list(random)),
+        2 => format!(
+            "Array.prototype.{}.call({}, {})",
+            random.pick(METHODS),
+            value(random, depth),
+            list(random)
+        ),
+        3 => format!("(x, y) => {{ {} }}", random.pick(BODIES)),
+        4 => format!("({})[{}]", value(random, depth), value(random, depth)),
+        5 => format!("(o.p {} {})", random.pick(OPERATORS), value(random, depth)),
+        6 => format!("`${{{}}}`", value(random, depth)),
+        _ => format!("[...{}]", value(random, depth)),
+    }
+}
+
+/// Small limits, so that what runs away is over quickly.
+fn realm() -> Realm {
+    Realm::with_limits(Limits {
+        steps: 20_000,
+        memory: 4 * 1024 * 1024,
+        calls: 200,
+    })
+}
+
+#[test]
+fn random_programs_end_without_panicking() {
+    run("random programs", 200, |random: &mut Random| {
+        let mut realm = realm();
+        let _ = realm.run("var o = {}, a = [3, 1, 2]; function f(x, y) { return x }");
+        // One realm for several runs, so that what one breaks the next meets.
+        for _ in 0..8 {
+            let source = match random.below(4) {
+                0 => format!("o[{}] = {}", value(random, 0), value(random, 0)),
+                1 => format!("a[{}] = {}; a", value(random, 0), value(random, 0)),
+                2 => format!(
+                    "try {{ for (const k in o) {} }} finally {{ {} }}",
+                    value(random, 0),
+                    value(random, 0)
+                ),
+                _ => value(random, 0),
+            };
+            let _ = realm.run(&source);
+        }
+    });
+}
+
+#[test]
+fn damaged_programs_end_without_panicking() {
+    run("damaged programs", 200, |random: &mut Random| {
+        let mut source = SCRIPT.as_bytes().to_vec();
+        source.extend_from_slice(b"function E() {} f(1, 2, 3, 4); f.call({}, f)");
+        random.mutate(&mut source, WORDS);
+        let _ = realm().run(&String::from_utf8_lossy(&source));
     });
 }
