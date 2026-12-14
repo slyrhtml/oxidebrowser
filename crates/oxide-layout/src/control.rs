@@ -168,7 +168,10 @@ pub(crate) fn content(
             items
         }
         ControlKind::Unsupported => vec![text("Not supported".to_owned())],
-        ControlKind::Checkbox | ControlKind::Radio | ControlKind::Hidden => Vec::new(),
+        ControlKind::Checkbox
+        | ControlKind::Radio
+        | ControlKind::Hidden
+        | ControlKind::Disclosure => Vec::new(),
     }
 }
 

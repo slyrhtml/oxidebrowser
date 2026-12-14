@@ -445,7 +445,7 @@ impl Page {
     }
 
     /// Brings what was worked out from the document up to date with it.
-    fn after_change(&mut self) {
+    pub(crate) fn after_change(&mut self) {
         self.styles = Default::default();
         let sources = sheet_sources(&self.document);
         if let Some(scripting) = self.scripting.as_deref_mut()

@@ -25,6 +25,10 @@ iframe, object, embed, map, area, param, source, track, colgroup, col {
 }
 
 li { display: list-item }
+details > summary:first-of-type {
+  display: list-item; list-style-type: disclosure-closed
+}
+details[open] > summary:first-of-type { list-style-type: disclosure-open }
 body { margin: 8px }
 
 h1 { font-size: 2em; margin: 0.67em 0; font-weight: bold }

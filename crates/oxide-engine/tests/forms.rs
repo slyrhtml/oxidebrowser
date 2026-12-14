@@ -1,6 +1,8 @@
 //! Typing into, ticking and sending forms.
 
-use oxide_engine::{Effect, Font, Key, MediaContext, NodeId, Page, Submission, TextMeasurer, Url};
+use oxide_engine::{
+    DisplayItem, Effect, Font, Key, MediaContext, NodeId, Page, Submission, TextMeasurer, Url,
+};
 
 fn page(body: &str) -> Page {
     let url = Url::parse("https://example.com/dir/page?old=1").unwrap();
@@ -206,4 +208,41 @@ fn a_snapshot_does_not_change_with_the_page() {
     };
     assert!(!text(before).contains("later"));
     assert!(text(page.snapshot()).contains("later"));
+}
+
+#[test]
+fn a_closed_details_shows_only_its_summary_until_clicked() {
+    let mut page = page(
+        "<details><summary id=s>Menu</summary>loose<p id=p>Inside</p></details>
+         <p>after</p>",
+    );
+    assert_eq!(shown(&page), "\u{25b8} Menu after");
+    assert_eq!(click(&mut page, "s"), Effect::Redraw);
+    assert_eq!(shown(&page), "\u{25be} Menu loose Inside after");
+    // And by the keyboard.
+    let rendered = page.render(&MediaContext::default(), &mut Fixed);
+    page.focus_next(&rendered, false);
+    assert_eq!(page.key(Key::Enter), Effect::Redraw);
+    assert_eq!(shown(&page), "\u{25b8} Menu after");
+}
+
+#[test]
+fn a_summary_styled_without_a_marker_has_none() {
+    let page = page(
+        "<style>summary { list-style: none }</style>
+         <details><summary>Menu</summary>Inside</details>",
+    );
+    assert_eq!(shown(&page), "Menu");
+}
+
+/// The words a page paints, however the lines were broken up.
+fn shown(page: &Page) -> String {
+    let rendered = page.render(&MediaContext::default(), &mut Fixed);
+    let text = |item: &DisplayItem| match item {
+        DisplayItem::Text { text, .. } => Some(text.clone()),
+        _ => None,
+    };
+    let items = rendered.display.items.iter().filter_map(text);
+    let all = items.collect::<Vec<_>>().join(" ");
+    all.split_whitespace().collect::<Vec<_>>().join(" ")
 }

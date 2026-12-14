@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use oxide_dom::{
     Document, Element, NodeData, NodeId,
-    forms::{ControlKind, FormState, control_kind, labelled_control},
+    forms::{ControlKind, FormState, control_kind, folded, labelled_control},
 };
 use oxide_style::{
     Color, ComputedStyle, Display, Float, Generated, Length, ListStyle, PseudoElement, StyleTree,
@@ -121,6 +121,7 @@ impl Builder<'_> {
         let target = match element.name.as_str() {
             "a" => element.attr("href").is_some(),
             "button" => true,
+            "summary" => control_kind(self.doc, node).is_some(),
             "label" => labelled_control(self.doc, node).is_some(),
             _ => false,
         };
@@ -164,8 +165,23 @@ impl Builder<'_> {
         let mut blocks = Vec::new();
         let mut pending = Pending::default();
         let kind = control_kind(self.doc, node);
-        // A `<button>` is made of its children. Other controls are not.
-        let made = kind.filter(|_| self.doc.tag(node) != Some("button"));
+        // A `<button>` and a `<summary>` are made of their children. Other
+        // controls are not.
+        let made = kind.filter(|&kind| {
+            self.doc.tag(node) != Some("button") && kind != ControlKind::Disclosure
+        });
+        // The triangle of a `<summary>` is part of its first line.
+        if style.display == Display::ListItem
+            && let Some(triangle) = match style.list_style {
+                ListStyle::DisclosureClosed => Some("\u{25b8} "),
+                ListStyle::DisclosureOpen => Some("\u{25be} "),
+                _ => None,
+            }
+        {
+            pending
+                .items
+                .push(InlineItem::Text(triangle.to_owned(), span.clone()));
+        }
         // Grid items, like flex items, are blocks of their own.
         let flex = (style.display.is_flex() || style.display.is_grid()) && made.is_none();
         if let Some(kind) = made {
@@ -254,7 +270,11 @@ impl Builder<'_> {
             flush(text, &span.style, items);
             items.push(before);
         }
+        let shown = folded(self.doc, node);
         for &child in self.doc.children(node) {
+            if shown.is_some_and(|only| only != Some(child)) {
+                continue;
+            }
             match self.doc.data(child) {
                 NodeData::Text(content) => text
                     .items
@@ -323,7 +343,11 @@ impl Builder<'_> {
         ordinal: &mut i64,
     ) {
         self.generated(node, PseudoElement::Before, span, pending, blocks);
+        let shown = folded(self.doc, node);
         for &child in self.doc.children(node) {
+            if shown.is_some_and(|only| only != Some(child)) {
+                continue;
+            }
             match self.doc.data(child) {
                 NodeData::Text(text) => pending
                     .items
@@ -610,7 +634,8 @@ fn marker_text(style: ListStyle, ordinal: i64) -> Option<String> {
             .map_or_else(|| ordinal.to_string(), |n| char::from(base + n - 1).into())
     };
     Some(match style {
-        ListStyle::None => return None,
+        // Drawn in the line, not beside it.
+        ListStyle::None | ListStyle::DisclosureClosed | ListStyle::DisclosureOpen => return None,
         ListStyle::Disc => "•".to_owned(),
         ListStyle::Circle => "◦".to_owned(),
         ListStyle::Square => "▪".to_owned(),

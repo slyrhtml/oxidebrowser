@@ -24,6 +24,8 @@ pub enum ControlKind {
     Hidden,
     /// An `<input>` Oxide cannot operate, such as a file or color picker.
     Unsupported,
+    /// The `<summary>` that opens and closes its `<details>`.
+    Disclosure,
 }
 
 impl ControlKind {
@@ -33,11 +35,31 @@ impl ControlKind {
     }
 }
 
+/// The `<summary>` that opens and closes a `<details>`: the first one in it.
+pub fn summary_of(doc: &Document, details: NodeId) -> Option<NodeId> {
+    if doc.tag(details) != Some("details") {
+        return None;
+    }
+    let mut children = doc.children(details).iter().copied();
+    children.find(|&n| doc.tag(n) == Some("summary"))
+}
+
+/// For a closed `<details>`, the only child of it that is shown, if it has a
+/// summary at all. `None` for anything else, which shows all its children.
+pub fn folded(doc: &Document, node: NodeId) -> Option<Option<NodeId>> {
+    let element = doc.element(node)?;
+    let closed = element.name == "details" && element.attr("open").is_none();
+    closed.then(|| summary_of(doc, node))
+}
+
 /// The kind of control an element is, if it is one.
 pub fn control_kind(doc: &Document, node: NodeId) -> Option<ControlKind> {
     let element = doc.element(node)?;
     let kind = element.attr("type").unwrap_or("").to_ascii_lowercase();
     Some(match element.name.as_str() {
+        "summary" if doc.parent(node).and_then(|p| summary_of(doc, p)) == Some(node) => {
+            ControlKind::Disclosure
+        }
         "textarea" => ControlKind::TextArea,
         "select" => ControlKind::Select,
         "button" => match kind.as_str() {

@@ -244,6 +244,9 @@ pub enum ListStyle {
     Decimal,
     LowerAlpha,
     UpperAlpha,
+    /// The triangle of a closed `<summary>`, and of an open one.
+    DisclosureClosed,
+    DisclosureOpen,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

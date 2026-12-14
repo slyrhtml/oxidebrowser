@@ -1,5 +1,7 @@
 //! Using a page's forms: clicks, typing and submission.
 
+use std::sync::Arc;
+
 use oxide_dom::{
     NodeId,
     forms::{
@@ -238,9 +240,23 @@ impl Page {
                 None => Effect::None,
             },
             ControlKind::Button => self.needs_script(),
+            ControlKind::Disclosure => self.toggle(node),
             ControlKind::Unsupported => Effect::Refused("Oxide cannot use this control yet"),
             _ => Effect::None,
         }
+    }
+
+    /// Opens or closes the `<details>` a summary belongs to.
+    fn toggle(&mut self, summary: NodeId) -> Effect {
+        let Some(details) = self.document.parent(summary) else {
+            return Effect::None;
+        };
+        let document = Arc::make_mut(&mut self.document);
+        if !document.remove_attribute(details, "open") {
+            document.set_attribute(details, "open", "");
+        }
+        self.after_change();
+        Effect::Redraw
     }
 
     /// What a button does that only a script could give something to do.
@@ -344,9 +360,10 @@ impl Page {
                     self.edit(changed)
                 }
                 ControlKind::Select => self.choices(node),
-                ControlKind::Submit | ControlKind::Reset | ControlKind::Button => {
-                    self.press(node, kind, node)
-                }
+                ControlKind::Submit
+                | ControlKind::Reset
+                | ControlKind::Button
+                | ControlKind::Disclosure => self.press(node, kind, node),
                 _ => self.submit_implicitly(node),
             },
             // In a text field a space arrives as text.

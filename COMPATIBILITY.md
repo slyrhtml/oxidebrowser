@@ -304,7 +304,9 @@ elements and 192 MiB of drawn pixels.
 
 Controls: text-like inputs (including password), `textarea`, checkbox, radio,
 `select`, and submit, reset and plain buttons. Labels, `disabled`, `readonly`,
-`maxlength`, `placeholder` and the `form` attribute work. Forms are sent
+`maxlength`, `placeholder` and the `form` attribute work. A closed `<details>`
+shows only its `<summary>`, which opens and closes it by mouse or keyboard; one
+with no `<summary>` gets no default one. Forms are sent
 URL-encoded by GET or POST, by a button or by Enter.
 
 Missing:
@@ -322,7 +324,7 @@ Missing:
 ## Networking
 
 GET, and POST for forms. Redirects (including `<meta http-equiv=refresh>` with
-no delay; a delayed one is ignored), gzip, 30 second timeout, 10 MiB per resource, 32
-stylesheets per page. Web pages cannot link to or load `file:` URLs, and HTTPS
+no delay; a delayed one is ignored), gzip, 30 second timeout, 10 MiB per resource, 256
+linked stylesheets or 24 MiB of CSS per page (`@import` is not followed). Web pages cannot link to or load `file:` URLs, and HTTPS
 pages cannot load HTTP stylesheets, scripts or images, or send forms to HTTP. No cookies, caching, HTTP/2, HTTP/3, CORS
 or CSP.

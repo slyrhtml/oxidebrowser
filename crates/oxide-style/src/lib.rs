@@ -24,7 +24,7 @@ use oxide_css::{
     ContainerQuery, ContainerSize, Declaration, MediaContext, PseudoClass, Rule, Selector,
     Stylesheet, Support, Token, parse_declarations,
 };
-use oxide_dom::{Document, NodeData, NodeId};
+use oxide_dom::{Document, NodeData, NodeId, forms::folded};
 
 pub use background::{Background, BackgroundImage, BackgroundLayer, BackgroundSize};
 pub use computed::{
@@ -599,6 +599,8 @@ pub fn style_contained(
     let mut rem = initial.font_size;
     let mut styles: Vec<Option<Arc<ComputedStyle>>> = vec![None; doc.len()];
     let mut generated = HashMap::new();
+    // Which elements a closed `<details>` keeps out of sight.
+    let mut folded_away = vec![false; doc.len()];
     // Which elements are `<svg>` or inside one.
     let mut drawing = vec![false; doc.len()];
     let matcher = Matcher::new(doc);
@@ -607,6 +609,9 @@ pub fn style_contained(
         let Some(element) = doc.element(node) else {
             continue;
         };
+        if folded_away[node.index()] {
+            continue;
+        }
         let parent_node = doc.parent(node);
         let is_root = parent_node == Some(doc.root());
         let parent = match parent_node.and_then(|p| styles[p.index()].clone()) {
@@ -652,6 +657,11 @@ pub fn style_contained(
         }
         if style.display == Display::None {
             continue;
+        }
+        if let Some(shown) = folded(doc, node) {
+            for &child in doc.children(node) {
+                folded_away[child.index()] = shown != Some(child);
+            }
         }
         let style = Arc::new(style);
         // Stored first, as the element can be the container of its own parts.

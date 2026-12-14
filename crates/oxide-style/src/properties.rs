@@ -781,6 +781,8 @@ fn set(style: &mut ComputedStyle, name: &str, value: &[Token], context: Context<
                     "decimal" => ListStyle::Decimal,
                     "lower-alpha" | "lower-latin" => ListStyle::LowerAlpha,
                     "upper-alpha" | "upper-latin" => ListStyle::UpperAlpha,
+                    "disclosure-closed" => ListStyle::DisclosureClosed,
+                    "disclosure-open" => ListStyle::DisclosureOpen,
                     _ => return None,
                 })
             })?;
