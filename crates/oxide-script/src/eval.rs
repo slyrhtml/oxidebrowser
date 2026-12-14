@@ -254,36 +254,9 @@ impl Interp {
                     self.last = value;
                 }
             }
-            StmtKind::Declare(kind, list) => {
-                for declarator in list {
-                    let value = match (&declarator.value, &declarator.pattern) {
-                        (Some(expr), Pattern::Name(name)) => {
-                            let name = self.key(name);
-                            Some(self.eval_named(frame, expr, &name)?)
-                        }
-                        (Some(expr), _) => Some(self.eval(frame, expr)?),
-                        (None, _) => None,
-                    };
-                    match (kind, value) {
-                        (DeclKind::Var, Some(value)) => {
-                            self.bind(frame, &declarator.pattern, value, Give::Assign)?;
-                        }
-                        (DeclKind::Var, None) => {}
-                        (_, value) => {
-                            let value = value.unwrap_or(Value::Undefined);
-                            self.bind(frame, &declarator.pattern, value, Give::First)?;
-                        }
-                    }
-                }
-            }
+            StmtKind::Declare(kind, list) => self.exec_declare(frame, *kind, list)?,
             StmtKind::Function(function) => self.declare_in_block(frame, function)?,
-            StmtKind::Class(class) => {
-                if let Some(name) = &class.name {
-                    let key = self.key(name);
-                    let value = self.eval_class(frame, class, key)?;
-                    self.initialize(frame, name, value);
-                }
-            }
+            StmtKind::Class(class) => self.exec_class(frame, class)?,
             StmtKind::Return(value) => {
                 let value = match value {
                     Some(expr) => self.eval(frame, expr)?,
@@ -319,6 +292,45 @@ impl Interp {
             StmtKind::Empty => {}
         }
         Ok(Flow::Normal)
+    }
+
+    // What `exec` seldom does, or does with much to keep track of, is kept out
+    // of it: a debug build gives every branch of a function its own stack, and
+    // scripts recurse through `exec`.
+
+    #[inline(never)]
+    fn exec_declare(&mut self, frame: &mut Frame, kind: DeclKind, list: &[Declarator]) -> Eval<()> {
+        for declarator in list {
+            let value = match (&declarator.value, &declarator.pattern) {
+                (Some(expr), Pattern::Name(name)) => {
+                    let name = self.key(name);
+                    Some(self.eval_named(frame, expr, &name)?)
+                }
+                (Some(expr), _) => Some(self.eval(frame, expr)?),
+                (None, _) => None,
+            };
+            match (kind, value) {
+                (DeclKind::Var, Some(value)) => {
+                    self.bind(frame, &declarator.pattern, value, Give::Assign)?;
+                }
+                (DeclKind::Var, None) => {}
+                (_, value) => {
+                    let value = value.unwrap_or(Value::Undefined);
+                    self.bind(frame, &declarator.pattern, value, Give::First)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn exec_class(&mut self, frame: &mut Frame, class: &Class) -> Eval<()> {
+        if let Some(name) = &class.name {
+            let key = self.key(name);
+            let value = self.eval_class(frame, class, key)?;
+            self.initialize(frame, name, value);
+        }
+        Ok(())
     }
 
     /// A function declaration inside a block, in code that is not strict, is
@@ -873,15 +885,10 @@ impl Interp {
             Expr::Array(elements) => self.eval_array(frame, elements)?,
             Expr::Object(properties) => self.eval_object(frame, properties)?,
             Expr::Function(function) => self.eval_function(frame, function),
-            Expr::Class(class) => {
-                let name = match &class.name {
-                    Some(name) => self.key(name),
-                    None => text(""),
-                };
-                self.eval_class(frame, class, name)?
-            }
-            Expr::SuperCall(arguments) => self.eval_super_call(frame, arguments)?,
-            Expr::SuperMember(key) => self.eval_super_member(frame, key)?.0,
+            Expr::Class(_)
+            | Expr::SuperCall(_)
+            | Expr::SuperMember(_)
+            | Expr::Destructure { .. } => self.eval_rare(frame, expr)?,
             Expr::Unary { op, value } => self.eval_unary(frame, *op, value)?,
             Expr::Update {
                 increment,
@@ -946,11 +953,6 @@ impl Interp {
                 Err(Abort::ShortCircuit) => Value::Undefined,
                 other => other?,
             },
-            Expr::Destructure { pattern, value } => {
-                let value = self.eval(frame, value)?;
-                self.bind(frame, pattern, value.clone(), Give::Assign)?;
-                value
-            }
             Expr::Sequence(list) => {
                 let mut last = Value::Undefined;
                 for expr in list {
@@ -958,6 +960,27 @@ impl Interp {
                 }
                 last
             }
+        })
+    }
+
+    #[inline(never)]
+    fn eval_rare(&mut self, frame: &mut Frame, expr: &Expr) -> Eval<Value> {
+        Ok(match expr {
+            Expr::Class(class) => {
+                let name = match &class.name {
+                    Some(name) => self.key(name),
+                    None => text(""),
+                };
+                self.eval_class(frame, class, name)?
+            }
+            Expr::SuperCall(arguments) => self.eval_super_call(frame, arguments)?,
+            Expr::SuperMember(key) => self.eval_super_member(frame, key)?.0,
+            Expr::Destructure { pattern, value } => {
+                let value = self.eval(frame, value)?;
+                self.bind(frame, pattern, value.clone(), Give::Assign)?;
+                value
+            }
+            _ => Value::Undefined,
         })
     }
 
@@ -1517,15 +1540,13 @@ impl Interp {
         if self.too_deep() {
             return Err(self.range_error("too much recursion"));
         }
+        if matches!(&self.object(id).kind, Kind::Closure(c) if c.class.is_some()) {
+            return Err(self.type_error("a class can only be used with `new`"));
+        }
         let line = self.line;
         self.calls += 1;
         let result = match &self.object(id).kind {
-            Kind::Closure(closure) if closure.class.is_some() => {
-                Err(self.type_error("a class can only be used with `new`"))
-            }
-            Kind::Closure(_) => self
-                .run_closure(id, this, arguments, None)
-                .map(|(returned, _)| returned),
+            Kind::Closure(_) => self.call_closure(id, this, arguments),
             Kind::Native(native) => (native.call)(self, this, arguments),
             Kind::Bound(bound) => {
                 let target = Value::Object(bound.target);
@@ -1611,8 +1632,10 @@ impl Interp {
         if derived {
             // The object is the parent's to make, when `super()` is called.
             let deriving = Some((id, prototype));
-            let (returned, this) = self.run_closure(id, Value::Undefined, arguments, deriving)?;
-            return match (returned, this) {
+            let (function, mut frame) = self.open_closure(id, Value::Undefined, deriving)?;
+            let result = self.run_body(&mut frame, &function, arguments);
+            self.release(frame.variables.unwrap_or(ROOT));
+            return match (result?, frame.this) {
                 (Value::Object(returned), _) => Ok(Value::Object(returned)),
                 (_, Value::Object(this)) => Ok(Value::Object(this)),
                 _ => Err(self.error(Thrown::Reference, "`super()` was never called")),
@@ -1620,22 +1643,32 @@ impl Interp {
         }
         let made = Value::Object(self.alloc(Object::new(Some(prototype), Kind::Plain)));
         self.init_fields(id, &made)?;
-        let (returned, _) = self.run_closure(id, made.clone(), arguments, None)?;
+        let (function, mut frame) = self.open_closure(id, made.clone(), None)?;
+        let result = self.run_body(&mut frame, &function, arguments);
+        self.release(frame.variables.unwrap_or(ROOT));
+        let returned = result?;
         Ok(match returned {
             Value::Object(_) => returned,
             _ => made,
         })
     }
 
-    /// Runs a function written in the script. Gives what it returned and what
-    /// `this` was at the end.
-    fn run_closure(
+    fn call_closure(&mut self, id: ObjectId, this: Value, arguments: &[Value]) -> Eval<Value> {
+        let (function, mut frame) = self.open_closure(id, this, None)?;
+        let result = self.run_body(&mut frame, &function, arguments);
+        self.release(frame.variables.unwrap_or(ROOT));
+        result
+    }
+
+    /// The function of a closure and a frame to run it in. `deriving` is given
+    /// when a class is making an object, and only then may it be called.
+    #[inline(never)]
+    fn open_closure(
         &mut self,
         id: ObjectId,
         this: Value,
-        arguments: &[Value],
         deriving: Option<(ObjectId, ObjectId)>,
-    ) -> Eval<(Value, Value)> {
+    ) -> Eval<(Arc<Function>, Frame)> {
         let Kind::Closure(closure) = &self.object(id).kind else {
             return Err(self.type_error("this value is not a function"));
         };
@@ -1654,7 +1687,7 @@ impl Interp {
             }
         };
         let scope = self.new_scope(parent);
-        let mut frame = Frame {
+        let frame = Frame {
             scope,
             variables: Some(scope),
             this,
@@ -1662,17 +1695,16 @@ impl Interp {
             home,
             deriving,
         };
-        let result = self.run_body(&mut frame, &function, arguments);
-        self.release(scope);
-        result.map(|returned| (returned, frame.this))
+        Ok((function, frame))
     }
 
-    fn run_body(
+    #[inline(never)]
+    fn bind_parameters(
         &mut self,
         frame: &mut Frame,
         function: &Function,
         arguments: &[Value],
-    ) -> Eval<Value> {
+    ) -> Eval<()> {
         if function.uses_arguments {
             let object = self.arguments_object(arguments);
             let name: Name = "arguments".into();
@@ -1694,6 +1726,16 @@ impl Interp {
             self.declare_names(frame.scope, rest, Access::Changeable);
             self.bind(frame, rest, array, Give::First)?;
         }
+        Ok(())
+    }
+
+    fn run_body(
+        &mut self,
+        frame: &mut Frame,
+        function: &Function,
+        arguments: &[Value],
+    ) -> Eval<Value> {
+        self.bind_parameters(frame, function, arguments)?;
         for name in &function.vars {
             if self.scope(frame.scope).position(name).is_none() {
                 self.scope_mut(frame.scope).declare(
