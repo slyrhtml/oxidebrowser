@@ -6,7 +6,10 @@ mod function;
 mod json;
 mod number;
 mod object;
+mod promise;
 mod string;
+
+pub(crate) use promise::{JOB_BYTES, Job, PromiseData, State};
 
 use crate::{
     ast::Text,
@@ -53,6 +56,7 @@ pub(crate) fn install(interp: &mut Interp) {
         range_error,
         reference_error,
         syntax_error,
+        promise: object,
     };
     interp.global = interp.plain();
 
@@ -69,6 +73,7 @@ pub(crate) fn install(interp: &mut Interp) {
     number::install(interp);
     console::install(interp);
     json::install(interp);
+    promise::install(interp);
     errors(interp);
 }
 
@@ -81,7 +86,7 @@ impl Interp {
         self.define(on, text(name), Property::fixed(value));
     }
 
-    fn native(&mut self, native: Native) -> ObjectId {
+    pub(crate) fn native(&mut self, native: Native) -> ObjectId {
         let proto = Some(self.protos.function);
         self.alloc(Object::new(proto, Kind::Native(native)))
     }
@@ -98,7 +103,7 @@ impl Interp {
     }
 
     /// Adds a global that makes things inheriting from `prototype`.
-    fn constructor(&mut self, native: Native, prototype: ObjectId) -> ObjectId {
+    pub(crate) fn constructor(&mut self, native: Native, prototype: ObjectId) -> ObjectId {
         let made = self.native(native);
         let global = self.global;
         self.hidden(global, native.name, Value::Object(made));

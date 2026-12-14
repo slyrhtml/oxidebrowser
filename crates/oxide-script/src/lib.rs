@@ -12,12 +12,12 @@
 //! computed object keys, methods, `**`, `?.`, `??`, the logical assignments,
 //! destructuring and classes. Of the standard library there is the everyday
 //! part of `Object`, `Function`, `Array`, `String`, `Number`, `Boolean`,
-//! `Math`, the errors, `JSON` and `console`.
+//! `Math`, the errors, `JSON`, `Promise`, `queueMicrotask` and `console`.
 //!
 //! Not yet read, and reported as such: `async` and `await`, generators,
 //! modules, `with`, tagged templates, `BigInt`, private names, `static` blocks
 //! and escapes in identifiers. Regular expression literals are read but match
-//! nothing. There is no `Date`, `Map`, `Set`, `Promise`,
+//! nothing. There is no `Date`, `Map`, `Set`,
 //! `Symbol` or `eval`. Some errors the standard requires before a script runs,
 //! such as declaring a `let` name twice in a function, are not reported.
 //!

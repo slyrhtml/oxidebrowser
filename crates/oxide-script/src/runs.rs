@@ -1027,3 +1027,154 @@ fn classes_that_recurse_end() {
         "'TypeError'",
     )]);
 }
+
+/// Runs each script, lets what it queued happen, and compares what it had put
+/// in `out` by then.
+fn later(cases: &[(&str, &str)]) {
+    for (source, expected) in cases {
+        let mut realm = Realm::new();
+        let ran = realm
+            .run(&format!("var out = [];\n{source}"))
+            .and_then(|_| realm.run("out"));
+        assert_eq!(ran.as_deref(), Ok(*expected), "{source}");
+    }
+}
+
+#[test]
+fn promises_settle_after_the_script() {
+    later(&[
+        (
+            "queueMicrotask(() => out.push(2)); Promise.resolve(3).then(v => out.push(v)); out.push(1)",
+            "[ 1, 2, 3 ]",
+        ),
+        (
+            "new Promise(r => r(1)).then(v => v + 1).then(v => out.push(v))",
+            "[ 2 ]",
+        ),
+        (
+            "Promise.reject(1).then(v => out.push('no')).catch(e => out.push(e))",
+            "[ 1 ]",
+        ),
+        (
+            "new Promise(() => { throw 'thrown' }).then(null, e => out.push(e))",
+            "[ 'thrown' ]",
+        ),
+        (
+            "Promise.resolve(1).then(() => { throw 'in then' }).catch(e => out.push(e))",
+            "[ 'in then' ]",
+        ),
+        // Only the first call of either function counts.
+        (
+            "new Promise((yes, no) => { yes(1); yes(2); no(3) }).then(v => out.push(v))",
+            "[ 1 ]",
+        ),
+        // Resolving with something that has a `then` waits for it.
+        (
+            "Promise.resolve({ then(r) { r(Promise.resolve('deep')) } }).then(v => out.push(v))",
+            "[ 'deep' ]",
+        ),
+        // One chain does not run ahead of another.
+        (
+            "Promise.resolve().then(() => out.push(1)).then(() => out.push(3));
+             Promise.resolve().then(() => out.push(2)).then(() => out.push(4))",
+            "[ 1, 2, 3, 4 ]",
+        ),
+        (
+            "Promise.resolve(1).finally(() => 2).then(v => out.push(v));
+             Promise.reject(3).finally(() => 4).catch(v => out.push(v));
+             Promise.resolve(5).finally(() => { throw 6 }).catch(v => out.push(v))",
+            // The one that throws waits for nothing, so it is first.
+            "[ 6, 1, 3 ]",
+        ),
+        (
+            "class P extends Promise {}
+             let p = new P(r => r(1));
+             p.then(v => out.push(v, p instanceof P, p instanceof Promise))",
+            "[ 1, true, true ]",
+        ),
+    ]);
+}
+
+#[test]
+fn promises_are_combined() {
+    later(&[
+        (
+            "Promise.all([1, Promise.resolve(2), { then(r) { r(3) } }]).then(v => out.push(v));
+             Promise.all([]).then(v => out.push(v));
+             Promise.all([1, Promise.reject('no')]).catch(e => out.push(e))",
+            "[ [], 'no', [ 1, 2, 3 ] ]",
+        ),
+        (
+            "Promise.allSettled([1, Promise.reject(2)]).then(v => out.push(JSON.stringify(v)))",
+            r#"[ '[{"status":"fulfilled","value":1},{"status":"rejected","reason":2}]' ]"#,
+        ),
+        (
+            "Promise.any([Promise.reject(1), 2]).then(v => out.push(v));
+             Promise.any([Promise.reject(3)]).catch(e => out.push(e.name, e.errors))",
+            "[ 2, 'AggregateError', [ 3 ] ]",
+        ),
+        (
+            "Promise.race([new Promise(() => {}), Promise.reject('first'), 2]).catch(e => out.push(e))",
+            "[ 'first' ]",
+        ),
+        (
+            "Promise.all(5).catch(e => out.push(e.name))",
+            "[ 'TypeError' ]",
+        ),
+    ]);
+}
+
+#[test]
+fn what_nothing_catches_is_reported() {
+    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut realm = Realm::new();
+    let written = lines.clone();
+    realm.on_console(move |_, line| written.lock().unwrap().push(line.to_owned()));
+    let shown = realm.run(
+        "Promise.reject(new TypeError('lost'));
+         let caught = Promise.reject(1); caught.catch(() => {});
+         queueMicrotask(() => { throw 'from a task' });
+         [Promise.resolve(1), new Promise(() => {}), caught]",
+    );
+    assert_eq!(
+        shown.as_deref(),
+        Ok("[ Promise { 1 }, Promise { <pending> }, Promise { <rejected> 1 } ]")
+    );
+    assert_eq!(
+        *lines.lock().unwrap(),
+        [
+            "uncaught 'from a task'",
+            "uncaught (in promise) TypeError: lost"
+        ]
+    );
+    // Jobs run even when the script that queued them threw.
+    lines.lock().unwrap().clear();
+    assert!(
+        realm
+            .run("queueMicrotask(() => console.log('ran')); throw 1")
+            .is_err()
+    );
+    assert_eq!(*lines.lock().unwrap(), ["ran"]);
+}
+
+#[test]
+fn endless_jobs_are_stopped() {
+    let limits = Limits {
+        steps: 100_000,
+        ..Limits::default()
+    };
+    for source in [
+        "function again() { queueMicrotask(again) } again()",
+        "function again() { Promise.resolve().then(again) } again()",
+        "let t = { then(r) { r(t) } }; Promise.resolve(t)",
+    ] {
+        let mut realm = Realm::with_limits(limits);
+        let ran = realm.run(source);
+        assert!(
+            matches!(ran, Err(ScriptError::Stopped { .. })),
+            "{source}: {ran:?}"
+        );
+        // The queue is left empty.
+        assert_eq!(realm.run("1").as_deref(), Ok("1"));
+    }
+}

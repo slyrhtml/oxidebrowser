@@ -31,9 +31,10 @@ getters, setters, public fields and static members.
 
 **Built in.** `Object`, `Function` (`call`, `apply`, `bind`), `Array`, `String`,
 `Number`, `Boolean`, `Math`, `Error` and its four usual kinds, `parseInt`,
-`parseFloat`, `isNaN`, `isFinite`, `JSON` and `console`. These are not complete.
+`parseFloat`, `isNaN`, `isFinite`, `JSON`, `Promise`, `queueMicrotask` and
+`console`. These are not complete.
 
-**Missing.** `Date`, `Map`, `Set`, `Promise`, `Symbol`, iterators of
+**Missing.** `Date`, `Map`, `Set`, `Symbol`, iterators of
 your own, `eval` and the `Function` constructor. Regular expression
 literals are read, but their patterns are not checked and match nothing. String
 methods take plain text only.
@@ -48,7 +49,10 @@ as a `let` name declared twice in a function, are not reported. `arguments` does
 not follow later changes to parameters. Arrays stop at 4,000,000 elements.
 Errors have no `stack`. `localeCompare` compares code units. `super()` must be
 written in the constructor itself, not in an arrow inside it, and an arrow made
-before it does not see `this`. JSON may be nested 500 deep.
+before it does not see `this`. JSON may be nested 500 deep. Queued jobs, such as
+what a promise runs, wait for the whole of a script, event or timer, so they do
+not run between two listeners of one event. `Promise.prototype.then` always
+makes a plain `Promise`.
 
 **Limits.** A `--script` run is stopped after 100 million statements and
 expressions, or when about 256 MB is held. Nothing is garbage collected, so every object a

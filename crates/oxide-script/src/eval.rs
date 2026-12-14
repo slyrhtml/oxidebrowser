@@ -605,7 +605,7 @@ impl Interp {
     }
 
     /// Everything an iterable gives.
-    fn spread_into(&mut self, value: &Value, into: &mut Vec<Value>) -> Eval<()> {
+    pub(crate) fn spread_into(&mut self, value: &Value, into: &mut Vec<Value>) -> Eval<()> {
         let mut at = 0;
         while let Some(element) = self.next_of(value, &mut at)? {
             self.step(1)?;

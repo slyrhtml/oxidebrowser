@@ -6,6 +6,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use crate::{
     ast::{Function, Name, Text},
+    builtins::PromiseData,
     eval::Eval,
     realm::Interp,
 };
@@ -264,6 +265,7 @@ pub(crate) enum Kind {
     /// A string, number or boolean as an object.
     Boxed(Value),
     RegExp,
+    Promise(Box<PromiseData>),
 }
 
 #[derive(Debug)]

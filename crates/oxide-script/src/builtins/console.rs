@@ -2,6 +2,7 @@
 
 use std::fmt::Write;
 
+use super::State;
 use crate::{
     eval::Eval,
     ops::number_to_string,
@@ -140,6 +141,18 @@ impl Interp {
                 };
                 let (source, flags) = (part("source"), part("flags"));
                 let _ = write!(out, "/{source}/{flags}");
+            }
+            Kind::Promise(data) => {
+                let (how, value) = match &data.state {
+                    State::Pending(_) => ("<pending>", None),
+                    State::Fulfilled(value) => ("", Some(value.clone())),
+                    State::Rejected(value) => ("<rejected> ", Some(value.clone())),
+                };
+                let _ = write!(out, "Promise {{ {how}");
+                if let Some(value) = value {
+                    self.show(out, &value, inside);
+                }
+                out.push_str(" }");
             }
             Kind::Boxed(value) => {
                 let value = value.clone();

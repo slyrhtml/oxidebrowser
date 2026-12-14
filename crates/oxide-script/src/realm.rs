@@ -1,12 +1,16 @@
 //! A realm: one set of globals that scripts run against, and the limits that
 //! keep a script from taking the program down with it.
 
-use std::{any::Any, collections::HashMap, sync::Arc};
+use std::{
+    any::Any,
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+};
 
 use crate::{
     SyntaxError,
     ast::{Name, Text},
-    builtins,
+    builtins::{self, JOB_BYTES, Job, State},
     eval::{Abort, Eval},
     host::{Host, HostValue},
     value::{Kind, Object, ObjectId, Scope, ScopeId, Slot, Value, lossy, text},
@@ -200,6 +204,7 @@ pub(crate) struct Protos {
     pub range_error: ObjectId,
     pub reference_error: ObjectId,
     pub syntax_error: ObjectId,
+    pub promise: ObjectId,
 }
 
 /// The errors the engine itself throws.
@@ -242,6 +247,10 @@ pub(crate) struct Interp {
     pub host: Option<Box<dyn Host>>,
     /// What the prelude returned.
     pub entries: Option<ObjectId>,
+    /// What runs once the script that is running has finished.
+    pub jobs: VecDeque<Job>,
+    /// Promises rejected before anything asked how they turned out.
+    pub unhandled: Vec<ObjectId>,
 }
 
 /// The root scope, where top-level `let` and `const` live.
@@ -273,6 +282,7 @@ impl Interp {
                 range_error: none,
                 reference_error: none,
                 syntax_error: none,
+                promise: none,
             },
             limits,
             steps_left: limits.steps,
@@ -290,6 +300,8 @@ impl Interp {
             keys: HashMap::new(),
             host: None,
             entries: None,
+            jobs: VecDeque::new(),
+            unhandled: Vec::new(),
         };
         builtins::install(&mut interp);
         interp
@@ -306,7 +318,18 @@ impl Interp {
         self.line = 1;
         self.last = Value::Undefined;
         self.joining.clear();
-        let done = work(self);
+        let mut done = work(self);
+        // What was queued runs before control goes back, whether or not the
+        // script threw. A script that was stopped runs no more.
+        if !matches!(done, Err(Abort::Stop(..)))
+            && let Err(error) = self.run_jobs()
+        {
+            done = done.and(Err(error));
+        }
+        if matches!(done, Err(Abort::Stop(..))) {
+            self.jobs.clear();
+            self.unhandled.clear();
+        }
         match done {
             Ok(value) => Ok(value),
             Err(Abort::Throw(value, line)) => {
@@ -324,7 +347,7 @@ impl Interp {
         }
     }
 
-    fn describe_thrown(&mut self, value: &Value) -> String {
+    pub(crate) fn describe_thrown(&mut self, value: &Value) -> String {
         if let Value::Object(id) = value
             && matches!(self.objects[id.0 as usize].kind, Kind::Error)
             && let Ok(message) = self.to_string(value)
@@ -374,9 +397,16 @@ impl Interp {
                     held += string(value);
                 }
             }
-            if let Kind::Array(elements) = &object.kind {
-                held += elements.len() * ELEMENT_BYTES;
-                held += elements.iter().flatten().map(&mut string).sum::<usize>();
+            match &object.kind {
+                Kind::Array(elements) => {
+                    held += elements.len() * ELEMENT_BYTES;
+                    held += elements.iter().flatten().map(&mut string).sum::<usize>();
+                }
+                Kind::Promise(data) => match &data.state {
+                    State::Pending(reactions) => held += reactions.len() * JOB_BYTES,
+                    State::Fulfilled(value) | State::Rejected(value) => held += string(value),
+                },
+                _ => {}
             }
         }
         for scope in &self.scopes {
@@ -384,6 +414,7 @@ impl Interp {
             let values = scope.bindings.iter().filter_map(|b| b.value.as_ref());
             held += values.map(&mut string).sum::<usize>();
         }
+        held += self.jobs.len() * JOB_BYTES;
         if held > self.limits.memory {
             return Err(Abort::Stop(Limit::Memory, self.line));
         }
