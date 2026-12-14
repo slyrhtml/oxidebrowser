@@ -3,8 +3,8 @@
 //! Nodes live in an arena owned by [`Document`] and are addressed by
 //! [`NodeId`], so the tree needs no reference counting, interior mutability or
 //! `unsafe`. Ids are never reused: a removed node stays in the arena, detached,
-//! until the document is dropped. Reclaiming detached nodes is left for the
-//! scripting milestone, which is the first thing that can churn the tree.
+//! until the document is dropped. Scripts can churn the tree, so whoever lets
+//! them must limit how many nodes they make.
 //!
 //! A `NodeId` is only meaningful for the document that created it.
 
@@ -60,11 +60,13 @@ pub enum NodeData {
     Comment(String),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Node {
     parent: Option<NodeId>,
     children: Vec<NodeId>,
     data: NodeData,
+    /// A script acts on clicks here.
+    listens: bool,
 }
 
 /// Why a tree mutation was refused.
@@ -93,10 +95,12 @@ impl std::fmt::Display for DomError {
 
 impl std::error::Error for DomError {}
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Document {
     nodes: Vec<Node>,
     revision: u64,
+    /// Whether any node listens, so that pages without scripts pay nothing.
+    listening: bool,
 }
 
 impl Default for Document {
@@ -112,8 +116,10 @@ impl Document {
                 parent: None,
                 children: Vec::new(),
                 data: NodeData::Document,
+                listens: false,
             }],
             revision: 0,
+            listening: false,
         }
     }
 
@@ -135,6 +141,96 @@ impl Document {
     /// style and layout are stale.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// The node at `index` in the arena, as [`NodeId::index`] gave it.
+    pub fn node(&self, index: usize) -> Option<NodeId> {
+        u32::try_from(index)
+            .ok()
+            .filter(|_| index < self.nodes.len())
+            .map(NodeId)
+    }
+
+    /// Records that a script acts on clicks on the node or inside it.
+    pub fn listen(&mut self, id: NodeId) {
+        self.nodes[id.index()].listens = true;
+        self.listening = true;
+    }
+
+    /// Whether a click on the node may be acted on by a script, there or
+    /// further out.
+    pub fn hears_clicks(&self, id: NodeId) -> bool {
+        self.listening
+            && std::iter::once(id)
+                .chain(self.ancestors(id))
+                .any(|n| self.nodes[n.index()].listens)
+    }
+
+    /// How many levels of nodes there are below `id`.
+    pub fn height(&self, id: NodeId) -> usize {
+        let mut deepest = 0;
+        let mut waiting = vec![(id, 0)];
+        while let Some((node, depth)) = waiting.pop() {
+            deepest = deepest.max(depth);
+            waiting.extend(self.children(node).iter().map(|&c| (c, depth + 1)));
+        }
+        deepest
+    }
+
+    /// A detached copy of a node of `from`, with what is below it if `deep`.
+    pub fn import(&mut self, from: &Document, node: NodeId, deep: bool) -> NodeId {
+        let copy = self.create(from.data(node).clone());
+        let mut waiting = vec![(node, copy)];
+        while let Some((source, into)) = waiting.pop() {
+            if !deep {
+                break;
+            }
+            for &child in from.children(source) {
+                let made = self.create(from.data(child).clone());
+                self.nodes[made.index()].parent = Some(into);
+                self.nodes[into.index()].children.push(made);
+                waiting.push((child, made));
+            }
+        }
+        copy
+    }
+
+    /// A detached copy of a node of this document.
+    pub fn clone_node(&mut self, node: NodeId, deep: bool) -> NodeId {
+        let mut list = vec![node];
+        if deep {
+            list.extend(self.descendants(node));
+        }
+        let mut copies = std::collections::HashMap::new();
+        // Parents come before what is in them, and siblings in their order.
+        for source in list {
+            let data = self.data(source).clone();
+            let copy = self.create(data);
+            copies.insert(source, copy);
+            self.nodes[copy.index()].listens = self.nodes[source.index()].listens;
+            if source != node
+                && let Some(&parent) = self.parent(source).and_then(|p| copies.get(&p))
+            {
+                self.nodes[copy.index()].parent = Some(parent);
+                self.nodes[parent.index()].children.push(copy);
+            }
+        }
+        copies[&node]
+    }
+
+    /// Replaces the text of a text or comment node. Returns false for any
+    /// other node.
+    pub fn set_text(&mut self, id: NodeId, text: &str) -> bool {
+        match &mut self.nodes[id.index()].data {
+            NodeData::Text(existing) | NodeData::Comment(existing) => {
+                if existing != text {
+                    text.clone_into(existing);
+                    self.revision += 1;
+                }
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn data(&self, id: NodeId) -> &NodeData {
@@ -182,6 +278,7 @@ impl Document {
             parent: None,
             children: Vec::new(),
             data,
+            listens: false,
         });
         id
     }
@@ -392,6 +489,35 @@ mod tests {
         );
         assert_eq!(doc.revision(), revision);
         assert_eq!(doc.parent(inner), Some(outer));
+    }
+
+    #[test]
+    fn copies_and_listeners() {
+        let mut doc = Document::new();
+        let root = doc.root();
+        let list = element(&mut doc, root, "ul");
+        let item = element(&mut doc, list, "li");
+        let text = doc.create_text("one");
+        doc.append_child(item, text).unwrap();
+        assert!(!doc.hears_clicks(text));
+        doc.listen(list);
+        assert!(doc.hears_clicks(text) && !doc.hears_clicks(root));
+        assert_eq!(doc.height(list), 2);
+
+        let shallow = doc.clone_node(list, false);
+        assert!(doc.children(shallow).is_empty() && doc.parent(shallow).is_none());
+        let deep = doc.clone_node(list, true);
+        assert_eq!(doc.text_content(deep), "one");
+        assert_eq!(doc.height(deep), 2);
+        assert!(doc.hears_clicks(deep));
+
+        let mut other = Document::new();
+        let copy = other.import(&doc, list, true);
+        assert_eq!(other.text_content(copy), "one");
+        assert_eq!(other.node(copy.index()), Some(copy));
+        assert_eq!(other.node(other.len()), None);
+        assert!(doc.set_text(text, "two") && !doc.set_text(list, "no"));
+        assert_eq!(doc.text_content(list), "two");
     }
 
     #[test]

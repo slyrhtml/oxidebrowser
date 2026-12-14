@@ -28,6 +28,12 @@ pub fn parse(input: &str) -> Document {
     builder.finish()
 }
 
+/// Parses markup as the contents of a `<body>`, which is where they are in
+/// the document returned.
+pub fn parse_fragment(input: &str) -> Document {
+    parse(&format!("<body>{input}"))
+}
+
 #[derive(Default)]
 struct Builder {
     doc: Document,
@@ -41,7 +47,7 @@ struct Builder {
     skip_newline: bool,
 }
 
-fn is_void(name: &str) -> bool {
+pub(crate) fn is_void(name: &str) -> bool {
     matches!(
         name,
         "area"

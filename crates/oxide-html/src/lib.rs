@@ -7,8 +7,10 @@
 
 mod encoding;
 mod entities;
+mod serialize;
 mod tokenizer;
 mod tree;
 
 pub use encoding::decode;
-pub use tree::{MAX_DEPTH, parse};
+pub use serialize::serialize;
+pub use tree::{MAX_DEPTH, parse, parse_fragment};
