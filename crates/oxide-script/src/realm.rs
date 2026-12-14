@@ -455,10 +455,8 @@ impl Interp {
                     }
                     State::Fulfilled(value) | State::Rejected(value) => held += string(value),
                 },
-                Kind::RegExp(regex) => {
-                    if patterns.insert(Arc::as_ptr(regex)) {
-                        held += regex.bytes();
-                    }
+                Kind::RegExp(regex) if patterns.insert(Arc::as_ptr(regex)) => {
+                    held += regex.bytes();
                 }
                 _ => {}
             }
