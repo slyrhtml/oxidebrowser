@@ -26,6 +26,7 @@ pub use oxide_network::Url;
 pub use oxide_paint::{Bitmap, DisplayItem, DisplayList, Images, Ramp, ScrollOffsets};
 pub use oxide_style::{Color, FontFamily};
 pub use render::{Rendered, Snapshot, Target};
+pub use script::{Fetch, resolve_module};
 
 /// Most external stylesheets loaded for one page.
 const MAX_STYLESHEETS: usize = 32;
@@ -197,8 +198,9 @@ impl Engine {
         page.linked = linked;
     }
 
-    /// The text of an external script of the page at `page`.
-    fn script(&self, page: &Url, url: &Url) -> Result<String, LoadError> {
+    /// The text of an external script or module of the page at `page`, and the
+    /// address it turned out to have.
+    fn script(&self, page: &Url, url: &Url) -> Result<(Url, String), LoadError> {
         let response = self
             .client
             .fetch(url, Purpose::Subresource { from: page })?;
@@ -218,7 +220,8 @@ impl Engine {
         if response.body.len() > MAX_SCRIPT {
             return Err(LoadError::Unsupported("a script this large".to_owned()));
         }
-        Ok(oxide_html::decode(&response.body, response.charset.as_deref()).0)
+        let source = oxide_html::decode(&response.body, response.charset.as_deref()).0;
+        Ok((response.url, source))
     }
 
     /// The text of a stylesheet and the address it turned out to have.

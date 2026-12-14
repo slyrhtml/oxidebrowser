@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use crate::{Modules, Realm, ScriptError};
+use crate::{ModuleSource, Modules, Realm, ScriptError};
 
 /// Modules kept by name, with every fetch noted.
 struct Files {
@@ -21,12 +21,19 @@ impl Modules for Files {
         }
     }
 
-    fn load(&mut self, address: &str) -> Result<String, String> {
+    fn load(&mut self, address: &str) -> Result<ModuleSource, String> {
         self.loaded.push(address.to_owned());
-        self.files
-            .get(address)
-            .cloned()
-            .ok_or_else(|| "not found".to_owned())
+        // `moved` is answered from somewhere else, as by a redirection.
+        let at = if address == "moved" {
+            "new/place"
+        } else {
+            address
+        };
+        let text = self.files.get(at).ok_or_else(|| "not found".to_owned())?;
+        Ok(ModuleSource {
+            text: text.clone(),
+            address: at.to_owned(),
+        })
     }
 }
 
@@ -364,4 +371,13 @@ fn modules_are_read_as_modules() {
         assert!(crate::parse(source).is_err(), "{source}");
     }
     assert!(crate::parse("import('a')").is_ok());
+}
+
+#[test]
+fn a_module_that_moved_knows_where_it_is() {
+    let others = [("new/place", "export const at = import.meta.url")];
+    assert_eq!(
+        run("import { at } from './moved'; console.log(at)", &others),
+        ["new/place"]
+    );
 }

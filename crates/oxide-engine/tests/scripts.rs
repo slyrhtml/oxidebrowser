@@ -270,13 +270,13 @@ fn what_scripts_cannot_do_to_the_tree() {
 }
 
 #[test]
-fn only_classic_scripts_run() {
+fn only_scripts_are_run() {
     let page = run("<p id=out>0</p>
-         <script type=module>document.getElementById('out').textContent = 'module'</script>
          <script type='application/ld+json'>{\"a\": 1}</script>
          <script type='text/template'><p></p></script>
          <template><script>document.getElementById('out').textContent = 'template'</script></template>
-         <script nomodule type='text/JavaScript'>document.getElementById('out').textContent += '1'</script>");
+         <script nomodule>document.getElementById('out').textContent += 'old'</script>
+         <script type='text/JavaScript'>document.getElementById('out').textContent += '1'</script>");
     assert_eq!(text(&page, "out"), "01");
     assert_eq!(page.notes, Vec::<String>::new());
 }
@@ -527,4 +527,106 @@ fn a_page_can_wait_for_promises() {
     page.run_timers();
     assert_eq!(text(&page, "out"), "start end next clicked after later ");
     assert_eq!(page.notes, Vec::<String>::new());
+}
+
+/// Loads a page whose other files are those given, noting what is fetched.
+fn run_with(files: &[(&str, &str)], source: &str) -> (Page, Vec<String>) {
+    let url = Url::parse("https://example.com/dir/page").unwrap();
+    let mut page = Page::from_html(url, source);
+    let mut fetched = Vec::new();
+    page.run_scripts(&mut |url| {
+        fetched.push(url.to_string());
+        let path = url.as_str().strip_prefix("https://example.com/");
+        let found = files.iter().find(|(name, _)| Some(*name) == path);
+        match found {
+            Some((_, source)) => Ok((url.clone(), (*source).to_owned())),
+            None => Err("not here".to_owned()),
+        }
+    });
+    (page, fetched)
+}
+
+const SAY: &str =
+    "export function say(word) { document.getElementById('out').textContent += word + ' ' }";
+
+#[test]
+fn a_page_can_be_made_of_modules() {
+    let (page, fetched) = run_with(
+        &[
+            ("dir/say.js", SAY),
+            (
+                "dir/main.js",
+                "import { say } from './say.js'; import { name } from '/lib/name.js';
+                 say(name); say(import.meta.url.split('/').pop()); say(this);",
+            ),
+            ("lib/name.js", "export const name = 'named'"),
+        ],
+        "<p id=out></p>
+         <script type=module src=main.js></script>
+         <script type=module>
+           import { say } from './say.js';
+           say('inline');
+           var kept = 1; say(typeof window.kept);
+           const more = await_nothing => import('./say.js');
+           more().then(m => m.say('imported'));
+         </script>
+         <script type=module src=main.js></script>
+         <script nomodule>document.getElementById('out').textContent += 'old '</script>
+         <script>document.getElementById('out').textContent += 'classic '</script>",
+    );
+    assert_eq!(page.notes, Vec::<String>::new());
+    // Modules wait for the other scripts, and each runs once.
+    assert_eq!(
+        text(&page, "out"),
+        "classic named main.js undefined inline undefined imported "
+    );
+    assert_eq!(
+        fetched,
+        [
+            "https://example.com/dir/main.js",
+            "https://example.com/dir/say.js",
+            "https://example.com/lib/name.js",
+        ]
+    );
+}
+
+#[test]
+fn import_fetches_only_while_the_page_loads() {
+    let (mut page, fetched) = run_with(
+        &[("dir/say.js", SAY), ("dir/late.js", "export default 1")],
+        "<p id=out></p><button id=b>go</button><script>
+           const out = document.getElementById('out');
+           import('./say.js').then(m => m.say('early'));
+           addEventListener('load', () => import('./say.js').then(m => m.say('loaded')));
+           document.getElementById('b').onclick = () => {
+             import('./say.js').then(m => m.say('again'));
+             import('./late.js').catch(error => out.textContent += error.message);
+           };
+         </script>",
+    );
+    assert_eq!(text(&page, "out"), "early loaded ");
+    let button = element(&page, "b");
+    page.click_event(Some(button));
+    assert_eq!(
+        text(&page, "out"),
+        "early loaded again https://example.com/dir/late.js: \
+         modules are only fetched while the page loads"
+    );
+    assert_eq!(fetched, ["https://example.com/dir/say.js"]);
+}
+
+#[test]
+fn a_module_that_cannot_be_had_is_noted() {
+    let (page, _) = run_with(
+        &[("dir/a.js", "import 'bare'")],
+        "<p id=out>0</p><script type=module src=a.js></script>
+         <script type=module src=gone.js></script>
+         <script>document.getElementById('out').textContent = 'ran'</script>",
+    );
+    assert_eq!(text(&page, "out"), "ran");
+    assert!(
+        page.notes[0].contains("bare module name"),
+        "{:?}",
+        page.notes
+    );
 }

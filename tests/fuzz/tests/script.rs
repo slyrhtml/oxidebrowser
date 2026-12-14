@@ -1,7 +1,7 @@
 //! Damaged and nonsense scripts must be refused, not panic.
 
 use oxide_fuzz::{Random, run};
-use oxide_script::{Limits, Modules, Realm};
+use oxide_script::{Limits, ModuleSource, Modules, Realm};
 
 const WORDS: &[&str] = &[
     "function",
@@ -433,10 +433,13 @@ impl Modules for Graph {
         Ok(specifier.to_owned())
     }
 
-    fn load(&mut self, address: &str) -> Result<String, String> {
+    fn load(&mut self, address: &str) -> Result<ModuleSource, String> {
         let at = ["./a", "./b", "./c"].iter().position(|&n| n == address);
-        at.map(|at| self.0[at].clone())
-            .ok_or_else(|| "not found".to_owned())
+        at.map(|at| ModuleSource {
+            text: self.0[at].clone(),
+            address: address.to_owned(),
+        })
+        .ok_or_else(|| "not found".to_owned())
     }
 }
 

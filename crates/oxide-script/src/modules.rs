@@ -39,12 +39,24 @@ pub trait Modules {
     /// `from` is empty for an `import()` in a script that is not a module.
     fn resolve(&mut self, from: &str, specifier: &str) -> Result<String, String>;
 
-    /// The source text at an address that [`resolve`](Self::resolve) gave.
-    fn load(&mut self, address: &str) -> Result<String, String>;
+    /// What is at an address that [`resolve`](Self::resolve) gave.
+    fn load(&mut self, address: &str) -> Result<ModuleSource, String>;
+}
+
+/// The source text of a module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleSource {
+    pub text: String,
+    /// Where it turned out to be, after any redirection: what its own imports
+    /// are resolved from.
+    pub address: String,
 }
 
 /// A module that has been read and not yet added to a realm.
 struct Fetched {
+    /// What it was asked for as.
+    asked: Name,
+    /// Where it turned out to be.
     address: Name,
     module: Module,
     /// The addresses of what it asks for.
@@ -190,18 +202,21 @@ impl Realm {
         let mut seen = HashSet::new();
         let mut waiting = VecDeque::from([address]);
         let mut written = source;
-        while let Some(address) = waiting.pop_front() {
+        while let Some(asked) = waiting.pop_front() {
             let anonymous = written.is_some();
             if !anonymous
-                && (self.interp.registry.contains_key(&address) || !seen.insert(address.clone()))
+                && (self.interp.registry.contains_key(&asked) || !seen.insert(asked.clone()))
             {
                 continue;
             }
-            let source = match written.take() {
-                Some(source) => source.to_owned(),
-                None => modules
-                    .load(&address)
-                    .map_err(|error| failure(format!("{address}: {error}")))?,
+            let (source, address) = match written.take() {
+                Some(source) => (source.to_owned(), asked.clone()),
+                None => {
+                    let found = modules
+                        .load(&asked)
+                        .map_err(|error| failure(format!("{asked}: {error}")))?;
+                    (found.text, Name::from(found.address))
+                }
             };
             self.interp.module_bytes = self.interp.module_bytes.saturating_add(source.len());
             if self.interp.module_bytes > MAX_SOURCE
@@ -225,6 +240,7 @@ impl Realm {
                 needs.push(found);
             }
             graph.push(Fetched {
+                asked,
                 address,
                 module,
                 needs,
@@ -247,7 +263,7 @@ impl Interp {
         let base = self.modules.len();
         for (at, fetched) in graph.iter().enumerate() {
             if !fetched.anonymous {
-                self.registry.insert(fetched.address.clone(), base + at);
+                self.registry.insert(fetched.asked.clone(), base + at);
             }
         }
         for fetched in graph {

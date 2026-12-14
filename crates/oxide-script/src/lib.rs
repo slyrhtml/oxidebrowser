@@ -48,7 +48,7 @@ mod value;
 
 pub use ast::*;
 pub use host::{Host, HostValue};
-pub use modules::Modules;
+pub use modules::{ModuleSource, Modules};
 pub use parser::{parse, parse_module};
 pub use realm::{Level, Limit, Limits, Realm, ScriptError};
 
