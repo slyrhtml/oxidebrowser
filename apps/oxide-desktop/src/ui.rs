@@ -2,6 +2,8 @@
 
 mod forms;
 
+use std::time::Duration;
+
 use egui::{Align2, Color32, CursorIcon, FontId, Id, Key, PointerButton, Pos2, Rect, Sense, Vec2};
 use oxide_engine::{ControlKind, Effect, Target};
 use oxide_gpu::PageView;
@@ -50,11 +52,23 @@ impl Ui {
         // Cmd +/- zooms the page, not the interface.
         ctx.options_mut(|options| options.zoom_with_keyboard = false);
         self.pages.poll(&mut self.browser);
+        self.pages.scripts = self.browser.settings.javascript;
         self.pages.sync(&mut self.browser);
         ctx.run_ui(input, |ui| {
             let output = self.chrome.show(ui, &mut self.browser);
             let mut actions = output.actions;
+            let tab = self.browser.tabs.active().id;
+            if let Some(wait) = self.pages.run_scripts(tab, &mut self.browser) {
+                // Not so soon that a page of endless timers takes every moment.
+                ui.ctx()
+                    .request_repaint_after(wait.max(Duration::from_millis(4)));
+            }
             self.viewport(ui, output.viewport, &mut actions);
+            // What the input of this frame did to the page's scripts.
+            if let Some(wait) = self.pages.run_scripts(tab, &mut self.browser) {
+                ui.ctx()
+                    .request_repaint_after(wait.max(Duration::from_millis(4)));
+            }
             if !actions.is_empty() {
                 for action in actions {
                     let reload = action == Action::Reload;
@@ -98,6 +112,9 @@ impl Ui {
         if size[0] < 1.0 || size[1] < 1.0 {
             return;
         }
+        if let Some(page) = self.pages.state_mut(tab).and_then(|s| s.page.as_mut()) {
+            page.set_viewport(size);
+        }
         self.pages
             .layout(tab, size, self.browser.settings.reduced_motion);
 
@@ -128,25 +145,25 @@ impl Ui {
             return;
         };
         let (scroll, offsets) = (state.scroll, &state.offsets);
-        let target = response.hover_pos().and_then(|pos| {
-            let point = [(pos.x - rect.min.x) / zoom, (pos.y - rect.min.y) / zoom];
-            rendered.target_at(point, scroll, size, offsets)
-        });
+        let point = response
+            .hover_pos()
+            .map(|pos| [(pos.x - rect.min.x) / zoom, (pos.y - rect.min.y) / zoom]);
+        let target = point.and_then(|p| rendered.target_at(p, scroll, size, offsets));
+        // What scripts are told was clicked.
+        let node = point.and_then(|p| rendered.node_at(p, scroll, size, offsets));
         // A click made with the keyboard is not one on whatever the pointer
         // happens to rest over.
         let clicked = response.clicked_by(PointerButton::Primary);
         let mut hovered = None;
         let mut control = None;
+        let mut follow = None;
         match target {
             Some(Target::Link(url)) => {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 let new_tab =
                     response.middle_clicked() || (clicked && ui.input(|i| i.modifiers.command));
                 if new_tab || clicked {
-                    actions.push(Action::FollowLink {
-                        url: url.clone(),
-                        new_tab,
-                    });
+                    follow = Some((url.clone(), new_tab));
                 }
                 hovered = Some(url.clone());
             }
@@ -159,14 +176,29 @@ impl Ui {
             }
             None => {}
         }
-        if clicked && self.menu.is_none() {
+        if let Some((url, new_tab)) = follow {
+            // A script may take a click on a link for itself. The middle button
+            // makes no click.
+            let allowed = !clicked
+                || self
+                    .pages
+                    .state_mut(tab)
+                    .and_then(|s| s.page.as_mut())
+                    .is_none_or(|page| page.click_event(node));
+            if allowed {
+                actions.push(Action::FollowLink { url, new_tab });
+            }
+        } else if clicked && self.menu.is_none() {
             let effect = self
                 .pages
                 .state_mut(tab)
                 .and_then(|s| s.page.as_mut())
                 .map_or(Effect::None, |page| match control {
-                    Some(node) => page.click(node),
-                    None => page.blur(),
+                    Some(control) => page.click_at(control, node.unwrap_or(control)),
+                    None => {
+                        page.click_event(node);
+                        page.blur()
+                    }
                 });
             self.effect(tab, effect, rect, actions);
         }

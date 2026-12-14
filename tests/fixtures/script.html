@@ -1,0 +1,39 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Scripted page</title>
+<style>
+  body { font-family: sans-serif; margin: 24px; max-width: 560px; }
+  h1 { margin-top: 0; }
+  section { margin: 16px 0; padding: 12px 16px; border: 1px solid #ccd; border-radius: 8px; }
+  #card { background: #eef; }
+  #card.on { background: #fe9; border-color: #c90; }
+  li.done { text-decoration: line-through; color: #778; }
+  output { font-weight: bold; }
+</style>
+<h1 id="heading">JavaScript is off</h1>
+<noscript><p>This text is shown whether or not scripts run.</p></noscript>
+
+<section>
+  <button id="count">Count</button> <output id="total">0</output>
+</section>
+
+<section id="card">Click this card to light it up.</section>
+
+<section>
+  <form id="add">
+    <input id="item" name="item" placeholder="Add to the list" autocomplete="off">
+    <button id="submit">Add</button>
+  </form>
+  <ul id="list"></ul>
+  <p>Typing: <output id="echo"></output></p>
+</section>
+
+<section id="links">
+  <a id="kept" href="second.html">A link a script keeps for itself</a><br>
+  <a id="followed" href="second.html">An ordinary link</a>
+  <p id="said"></p>
+</section>
+
+<section>Seconds on this page: <output id="clock">0</output></section>
+
+<script src="script.js"></script>

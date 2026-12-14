@@ -506,7 +506,13 @@ impl Host for DomHost {
             }
             "checked" => Ok(HostValue::Boolean(self.forms.checked(&self.document, node))),
             "setChecked" => {
-                self.forms.set_checked(node, given.flag(1));
+                let radio = control_kind(&self.document, node) == Some(ControlKind::Radio);
+                // Picking a radio button unpicks the others in its group.
+                if radio && given.flag(1) {
+                    self.forms.activate_check(&self.document, node);
+                } else {
+                    self.forms.set_checked(node, given.flag(1));
+                }
                 self.forms_changed = true;
                 done
             }

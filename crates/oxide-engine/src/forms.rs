@@ -55,6 +55,25 @@ pub enum Key {
     Escape,
 }
 
+impl Key {
+    /// What `KeyboardEvent.key` calls it.
+    fn name(self) -> &'static str {
+        match self {
+            Key::Backspace => "Backspace",
+            Key::Delete => "Delete",
+            Key::Left => "ArrowLeft",
+            Key::Right => "ArrowRight",
+            Key::Up => "ArrowUp",
+            Key::Down => "ArrowDown",
+            Key::Home => "Home",
+            Key::End => "End",
+            Key::Enter => "Enter",
+            Key::Space => " ",
+            Key::Escape => "Escape",
+        }
+    }
+}
+
 const NEEDS_SCRIPT: &str = "that button needs JavaScript, which Oxide does not run yet";
 
 fn redraw(changed: bool) -> Effect {
@@ -89,6 +108,7 @@ impl Page {
 
     /// Takes focus off any control.
     pub fn blur(&mut self) -> Effect {
+        self.commit();
         let had = self.forms.focus().is_some();
         self.forms.set_focus(&self.document, None);
         redraw(had)
@@ -96,6 +116,7 @@ impl Page {
 
     /// Moves focus to the next control on screen, or the one before.
     pub fn focus_next(&mut self, rendered: &Rendered, backwards: bool) -> Effect {
+        self.commit();
         let order: Vec<NodeId> = self
             .document
             .descendants(self.document.root())
@@ -124,26 +145,48 @@ impl Page {
 
     /// A click on a control or on its label.
     pub fn click(&mut self, target: NodeId) -> Effect {
-        let node = labelled_control(&self.document, target).unwrap_or(target);
-        let Some(kind) = control_kind(&self.document, node) else {
+        self.click_at(target, target)
+    }
+
+    /// A click on `node`, which is in or is the control or label `target`.
+    /// Scripts hear of it first, and may stop what it would do.
+    pub fn click_at(&mut self, target: NodeId, node: NodeId) -> Effect {
+        let control = labelled_control(&self.document, target).unwrap_or(target);
+        let Some(kind) = control_kind(&self.document, control) else {
             return Effect::None;
         };
-        if disabled(&self.document, node) {
+        // Leaving a field comes before the click that leaves it.
+        if self.forms.focus() != Some(control) {
+            self.commit();
+        }
+        // A click on a label is one on the label before one on its control.
+        let mut node = node;
+        if control != target {
+            if !self.click_event(Some(node)) {
+                return Effect::None;
+            }
+            node = control;
+        }
+        if disabled(&self.document, control) {
             return Effect::None;
         }
         match kind {
             ControlKind::Text | ControlKind::Password | ControlKind::TextArea => {
-                self.forms.set_focus(&self.document, Some(node));
+                self.click_event(Some(node));
+                self.forms.set_focus(&self.document, Some(control));
                 Effect::Redraw
             }
             ControlKind::Select => {
-                self.forms.set_focus(&self.document, Some(node));
-                self.choices(node)
+                if !self.click_event(Some(node)) {
+                    return Effect::None;
+                }
+                self.forms.set_focus(&self.document, Some(control));
+                self.choices(control)
             }
             // A mouse click does not leave a focus ring on these.
             _ => {
                 let blurred = self.blur();
-                match self.activate(node, kind) {
+                match self.press(control, kind, node) {
                     Effect::None => blurred,
                     effect => effect,
                 }
@@ -151,17 +194,42 @@ impl Page {
         }
     }
 
-    /// Presses a button or ticks a box.
+    /// A click on a button or a box, by mouse or key.
+    fn press(&mut self, control: NodeId, kind: ControlKind, node: NodeId) -> Effect {
+        match kind {
+            // Scripts see a box as the click leaves it, and may put it back.
+            ControlKind::Checkbox | ControlKind::Radio if self.is_scripted() => {
+                let before = self.forms.clone();
+                let was = self.checked(control);
+                self.forms.activate_check(&self.document, control);
+                if !self.click_event(Some(node)) {
+                    self.forms.restore_checks(&before);
+                } else if self.checked(control) != was {
+                    self.dispatch(Some(control), "input", None);
+                    self.dispatch(Some(control), "change", None);
+                }
+                Effect::Redraw
+            }
+            _ => {
+                if !self.click_event(Some(node)) {
+                    return Effect::None;
+                }
+                self.activate(control, kind)
+            }
+        }
+    }
+
+    /// Does what a button or a box does.
     fn activate(&mut self, node: NodeId, kind: ControlKind) -> Effect {
         match kind {
             ControlKind::Checkbox | ControlKind::Radio => {
                 self.forms.activate_check(&self.document, node);
                 Effect::Redraw
             }
-            ControlKind::Submit => form_of(&self.document, node)
-                .map_or(Effect::Refused(NEEDS_SCRIPT), |form| {
-                    self.submit(form, Some(node))
-                }),
+            ControlKind::Submit => match form_of(&self.document, node) {
+                Some(form) => self.send(form, Some(node)),
+                None => self.needs_script(),
+            },
             ControlKind::Reset => match form_of(&self.document, node) {
                 Some(form) => {
                     self.forms.reset(&self.document, form);
@@ -169,10 +237,27 @@ impl Page {
                 }
                 None => Effect::None,
             },
-            ControlKind::Button => Effect::Refused(NEEDS_SCRIPT),
+            ControlKind::Button => self.needs_script(),
             ControlKind::Unsupported => Effect::Refused("Oxide cannot use this control yet"),
             _ => Effect::None,
         }
+    }
+
+    /// What a button does that only a script could give something to do.
+    fn needs_script(&self) -> Effect {
+        match self.is_scripted() {
+            true => Effect::None,
+            false => Effect::Refused(NEEDS_SCRIPT),
+        }
+    }
+
+    /// Submits a form, unless a script takes it over.
+    fn send(&mut self, form: NodeId, button: Option<NodeId>) -> Effect {
+        self.commit();
+        if !self.dispatch(Some(form), "submit", None) {
+            return Effect::Redraw;
+        }
+        self.submit(form, button)
     }
 
     fn choices(&self, select: NodeId) -> Effect {
@@ -187,23 +272,50 @@ impl Page {
 
     /// Picks an option of a select.
     pub fn choose(&mut self, select: NodeId, option: NodeId) -> Effect {
+        let was = self.forms.selected(&self.document, select);
         self.forms.select(&self.document, select, option);
+        if self.forms.selected(&self.document, select) != was {
+            self.dispatch(Some(select), "input", None);
+            self.dispatch(Some(select), "change", None);
+        }
         Effect::Redraw
     }
 
     /// Text typed or pasted while a control has focus.
     pub fn type_text(&mut self, text: &str) -> Effect {
-        redraw(self.forms.insert(&self.document, text))
+        let changed = self.forms.insert(&self.document, text);
+        self.edit(changed)
+    }
+
+    /// Passes on a change to the focused field's text.
+    fn edit(&mut self, changed: bool) -> Effect {
+        if changed && let Some(field) = self.forms.focus() {
+            self.typed(field);
+        }
+        redraw(changed)
     }
 
     pub fn key(&mut self, key: Key) -> Effect {
+        let Some((node, _)) = self.focused() else {
+            return Effect::None;
+        };
+        if !self.dispatch(Some(node), "keydown", Some(key.name())) {
+            return Effect::Redraw;
+        }
+        // A script may have moved focus or changed the control.
         let Some((node, kind)) = self.focused() else {
             return Effect::None;
         };
         let doc = &self.document;
         match key {
-            Key::Backspace => redraw(self.forms.backspace(doc)),
-            Key::Delete => redraw(self.forms.delete(doc)),
+            Key::Backspace => {
+                let changed = self.forms.backspace(doc);
+                self.edit(changed)
+            }
+            Key::Delete => {
+                let changed = self.forms.delete(doc);
+                self.edit(changed)
+            }
             Key::Left => redraw(self.forms.move_caret(doc, Caret::Left)),
             Key::Right => redraw(self.forms.move_caret(doc, Caret::Right)),
             Key::Home => redraw(self.forms.move_caret(doc, Caret::Start)),
@@ -227,10 +339,13 @@ impl Page {
             }
             Key::Up | Key::Down => Effect::None,
             Key::Enter => match kind {
-                ControlKind::TextArea => redraw(self.forms.insert(doc, "\n")),
+                ControlKind::TextArea => {
+                    let changed = self.forms.insert(doc, "\n");
+                    self.edit(changed)
+                }
                 ControlKind::Select => self.choices(node),
                 ControlKind::Submit | ControlKind::Reset | ControlKind::Button => {
-                    self.activate(node, kind)
+                    self.press(node, kind, node)
                 }
                 _ => self.submit_implicitly(node),
             },
@@ -238,7 +353,7 @@ impl Page {
             Key::Space => match kind {
                 _ if kind.is_text() => Effect::None,
                 ControlKind::Select => self.choices(node),
-                _ => self.activate(node, kind),
+                _ => self.press(node, kind, node),
             },
             Key::Escape => self.blur(),
         }
@@ -254,7 +369,8 @@ impl Page {
             .find(|&n| control_kind(&self.document, n) == Some(ControlKind::Submit));
         match button {
             Some(button) if disabled(&self.document, button) => Effect::None,
-            Some(button) => self.submit(form, Some(button)),
+            // Enter presses the button, as far as scripts can tell.
+            Some(button) => self.press(button, ControlKind::Submit, button),
             None => {
                 let fields = controls(&self.document, Some(form))
                     .filter(|&n| {
@@ -265,7 +381,7 @@ impl Page {
                     })
                     .count();
                 if fields == 1 {
-                    self.submit(form, None)
+                    self.send(form, None)
                 } else {
                     Effect::None
                 }

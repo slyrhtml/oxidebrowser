@@ -1,6 +1,9 @@
 //! What each tab is showing: the loaded page, its layout and scroll position.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use oxide_engine::{Effect, MediaContext, Page, Rendered, Request, ScrollOffsets, Url};
 use oxide_gpu::TextEngine;
@@ -80,6 +83,8 @@ pub struct Pages {
     /// takes a while.
     fonts: Option<TextEngine>,
     generation: u64,
+    /// Whether pages loaded from now on run their scripts.
+    pub scripts: bool,
 }
 
 fn without_fragment(url: &str) -> &str {
@@ -98,6 +103,7 @@ impl Pages {
             states: HashMap::new(),
             fonts: None,
             generation: 0,
+            scripts: false,
         }
     }
 
@@ -159,16 +165,13 @@ impl Pages {
             }
             let from = source.and_then(|s| Url::parse(&s).ok());
             let form = None;
-            let scripts = false;
-            self.start(
-                id,
-                Request {
-                    url,
-                    from,
-                    form,
-                    scripts,
-                },
-            );
+            let request = Request {
+                url,
+                from,
+                form,
+                scripts: self.scripts,
+            };
+            self.start(id, request);
         }
     }
 
@@ -180,20 +183,18 @@ impl Pages {
         let from = source.and_then(|s| Url::parse(s).ok());
         // A form is never posted a second time without being asked.
         let form = None;
-        let scripts = false;
-        self.start(
-            tab,
-            Request {
-                url,
-                from,
-                form,
-                scripts,
-            },
-        );
+        let request = Request {
+            url,
+            from,
+            form,
+            scripts: self.scripts,
+        };
+        self.start(tab, request);
     }
 
     /// Sends a form. This loads even if the address is the one shown.
-    pub fn submit(&mut self, tab: TabId, request: Request) {
+    pub fn submit(&mut self, tab: TabId, mut request: Request) {
+        request.scripts = self.scripts;
         let state = self.states.entry(tab).or_default();
         state.url.clone_from(&request.url);
         state.fragment = fragment(&request.url).map(str::to_owned);
@@ -205,6 +206,31 @@ impl Pages {
         if let Some(state) = self.states.get_mut(&tab) {
             state.revision += 1;
         }
+    }
+
+    /// Runs the timers that are due on the tab being shown, and takes what its
+    /// scripts have done. Returns how long until there is more to run. Timers
+    /// of tabs that are not shown wait until they are.
+    pub fn run_scripts(&mut self, tab: TabId, browser: &mut Browser) -> Option<Duration> {
+        let state = self.states.get_mut(&tab)?;
+        // A page being replaced has stopped.
+        if state.loading {
+            return None;
+        }
+        let page = state.page.as_mut()?;
+        page.run_timers();
+        if page.take_changes() {
+            state.revision += 1;
+            match &page.title {
+                Some(title) => browser.titles.insert(tab, title.clone()),
+                None => browser.titles.remove(&tab),
+            };
+        }
+        let alerts = page.take_alerts();
+        if !alerts.is_empty() {
+            browser.notice = Some(format!("The page says: {}", alerts.join(" — ")));
+        }
+        page.next_timer()
     }
 
     fn start(&mut self, tab: TabId, request: Request) {

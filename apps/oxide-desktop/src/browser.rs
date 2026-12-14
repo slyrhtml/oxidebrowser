@@ -13,6 +13,8 @@ pub struct Settings {
     pub reduced_motion: bool,
     /// Page magnification; the interface is not affected.
     pub zoom: f32,
+    /// Whether the scripts of pages loaded from now on are run.
+    pub javascript: bool,
 }
 
 impl Default for Settings {
@@ -21,6 +23,7 @@ impl Default for Settings {
             theme: egui::ThemePreference::System,
             reduced_motion: false,
             zoom: 1.0,
+            javascript: false,
         }
     }
 }

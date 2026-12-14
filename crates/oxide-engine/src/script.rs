@@ -76,6 +76,8 @@ pub(crate) struct Scripting {
     changed: bool,
     /// What the style sheets were last made from.
     sheets_from: u64,
+    /// The field typed into since scripts last heard that it had changed.
+    edited: Option<NodeId>,
 }
 
 enum Source {
@@ -228,6 +230,7 @@ impl Page {
             disabled: false,
             changed: false,
             sheets_from: sheet_sources(&self.document),
+            edited: None,
         };
 
         // The prelude asks for the document's root as it starts.
@@ -353,6 +356,43 @@ impl Page {
         ];
         let allowed = self.enter(EVENT_STEPS, |realm| realm.invoke("event", &arguments));
         allowed != Some(HostValue::Boolean(false))
+    }
+
+    /// A click at `node`, or at no element in particular. Returns false if a
+    /// script asked for what would normally follow not to happen.
+    pub fn click_event(&mut self, node: Option<NodeId>) -> bool {
+        let html = || {
+            let document = &self.document;
+            document
+                .children(document.root())
+                .iter()
+                .copied()
+                .find(|&n| document.tag(n) == Some("html"))
+        };
+        match node.or_else(html) {
+            Some(node) if self.document.hears_clicks(node) => {
+                self.dispatch(Some(node), "click", None)
+            }
+            _ => true,
+        }
+    }
+
+    /// Tells scripts that the user has typed in a field.
+    pub(crate) fn typed(&mut self, field: NodeId) {
+        if self.is_scripted() {
+            self.dispatch(Some(field), "input", None);
+            if let Some(scripting) = self.scripting.as_deref_mut() {
+                scripting.edited = Some(field);
+            }
+        }
+    }
+
+    /// Tells scripts that the user is done with a field they typed in.
+    pub(crate) fn commit(&mut self) {
+        let edited = self.scripting.as_deref_mut().and_then(|s| s.edited.take());
+        if let Some(field) = edited {
+            self.dispatch(Some(field), "change", None);
+        }
     }
 
     /// How long until [`run_timers`](Self::run_timers) has something to do.

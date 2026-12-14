@@ -304,6 +304,11 @@ impl Chrome {
                 });
                 ui.add_space(8.0);
                 ui.checkbox(&mut browser.settings.reduced_motion, "Reduce motion");
+                ui.checkbox(
+                    &mut browser.settings.javascript,
+                    "Run JavaScript (experimental)",
+                )
+                .on_hover_text("Applies to pages loaded from now on; reload this one");
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.label("Page zoom");

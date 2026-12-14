@@ -227,7 +227,8 @@ fn file(url: &Url) -> Result<Response, FetchError> {
     let mime = match extension.as_deref() {
         Some("html" | "htm" | "xhtml") => Some("text/html"),
         Some("css") => Some("text/css"),
-        Some("txt" | "md" | "rs" | "toml" | "json" | "js") => Some("text/plain"),
+        Some("js" | "mjs") => Some("text/javascript"),
+        Some("txt" | "md" | "rs" | "toml" | "json") => Some("text/plain"),
         _ => None,
     };
     Ok(Response {

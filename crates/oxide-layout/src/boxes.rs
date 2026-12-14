@@ -115,7 +115,7 @@ impl Pending {
 
 impl Builder<'_> {
     /// The node itself, if clicking its text should act on it: a link, a
-    /// button, or the label of a control.
+    /// button, the label of a control, or something a script listens to.
     fn target_of(&self, node: NodeId) -> Option<NodeId> {
         let element = self.doc.element(node)?;
         let target = match element.name.as_str() {
@@ -124,7 +124,7 @@ impl Builder<'_> {
             "label" => labelled_control(self.doc, node).is_some(),
             _ => false,
         };
-        target.then_some(node)
+        (target || self.doc.hears_clicks(node)).then_some(node)
     }
 
     fn anchor_of(&self, node: NodeId) -> Option<NodeId> {

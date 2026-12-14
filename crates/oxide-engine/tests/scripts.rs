@@ -2,7 +2,7 @@
 
 use std::{thread, time::Duration};
 
-use oxide_engine::{NodeId, Page, Url};
+use oxide_engine::{Effect, Key, NodeId, Page, Target, Url};
 
 fn run(source: &str) -> Page {
     let url = Url::parse("https://example.com/dir/page?q=1#top").unwrap();
@@ -304,4 +304,168 @@ impl oxide_engine::TextMeasurer for Fixed {
     fn width(&mut self, text: &str, font: oxide_engine::Font) -> f32 {
         text.chars().count() as f32 * font.size
     }
+}
+
+/// A page with a field, boxes and a form, and a log of what happened to them.
+const FORM: &str = "<form id=f action=/sent>
+       <input id=text name=q>
+       <input id=box type=checkbox name=c>
+       <label id=tick for=box>tick</label>
+       <input id=one type=radio name=r checked><input id=two type=radio name=r>
+       <select id=pick name=s><option>a</option><option>b</option></select>
+       <button id=go>Go</button>
+     </form>
+     <p id=out></p>
+     <script>
+       function say(v) { document.getElementById('out').textContent += v + ','; }
+       var refuse = false;
+       document.getElementById('out').addEventListener('empty', function () {
+         this.textContent = '';
+       });
+       ['text', 'box', 'two', 'pick'].forEach(function (id) {
+         var control = document.getElementById(id);
+         ['click', 'input', 'change'].forEach(function (type) {
+           control.addEventListener(type, function (e) {
+             say(id + ':' + type + ':' + (control.type === 'checkbox' ? control.checked : control.value));
+             if (refuse && type === 'click') e.preventDefault();
+           });
+         });
+       });
+       document.getElementById('tick').onclick = () => say('label');
+       document.getElementById('text').onkeydown = e => e.key !== 'Backspace';
+       document.getElementById('f').onsubmit = function () {
+         say('submit');
+         return !refuse;
+       };
+     </script>";
+
+fn log(page: &mut Page) -> String {
+    let out = element(page, "out");
+    let said = page.document().text_content(out);
+    page.dispatch(Some(out), "empty", None);
+    said
+}
+
+#[test]
+fn form_input_is_heard_of() {
+    let mut page = run(FORM);
+    let (text_field, check, label) = (
+        element(&page, "text"),
+        element(&page, "box"),
+        element(&page, "tick"),
+    );
+
+    page.click(text_field);
+    page.type_text("hi");
+    page.key(Key::Backspace);
+    assert_eq!(page.value(text_field), "hi", "the key was refused");
+    page.click(label);
+    assert_eq!(
+        log(&mut page),
+        "text:click:,text:input:hi,text:change:hi,label,box:click:true,box:input:true,box:change:true,"
+    );
+    assert!(page.checked(check));
+}
+
+#[test]
+fn boxes_and_lists_tell_of_changes_and_can_be_refused() {
+    let mut page = run(FORM);
+    let (two, one) = (element(&page, "two"), element(&page, "one"));
+    page.click(two);
+    assert!(page.checked(two) && !page.checked(one));
+    assert_eq!(log(&mut page), "two:click:on,two:input:on,two:change:on,");
+    // Picking it again changes nothing, so only the click is heard.
+    page.click(two);
+    assert_eq!(log(&mut page), "two:click:on,");
+}
+
+#[test]
+fn a_refused_click_leaves_boxes_as_they_were() {
+    let mut page = run(&format!("{FORM}<script>refuse = true</script>"));
+    let (two, one, check) = (
+        element(&page, "two"),
+        element(&page, "one"),
+        element(&page, "box"),
+    );
+    page.click(two);
+    page.click(check);
+    assert!(page.checked(one) && !page.checked(two) && !page.checked(check));
+
+    let go = element(&page, "go");
+    assert_eq!(page.click(go), Effect::Redraw);
+    assert!(log(&mut page).ends_with("submit,"));
+}
+
+#[test]
+fn a_form_is_sent_unless_a_script_takes_it_over() {
+    let mut page = run(FORM);
+    let (text_field, go, pick) = (
+        element(&page, "text"),
+        element(&page, "go"),
+        element(&page, "pick"),
+    );
+    let second = page
+        .document()
+        .descendants(pick)
+        .filter(|&n| page.document().tag(n) == Some("option"))
+        .nth(1)
+        .unwrap();
+    page.choose(pick, second);
+    assert_eq!(log(&mut page), "pick:input:b,pick:change:b,");
+
+    page.click(text_field);
+    page.type_text("x");
+    let Effect::Submit(sent) = page.key(Key::Enter) else {
+        panic!("not sent");
+    };
+    assert_eq!(sent.url.as_str(), "https://example.com/sent?q=x&r=on&s=b");
+    assert!(log(&mut page).ends_with("text:change:x,submit,"));
+    assert!(matches!(page.click(go), Effect::Submit(_)));
+}
+
+#[test]
+fn a_link_inside_what_a_script_listens_to_is_still_a_link() {
+    let page = run(
+        "<div id=list style='width: 200px'><a href=/next><b>next</b></a>
+           <p id=row style='height: 40px'>row</p></div>
+         <script>document.getElementById('list').onclick = () => {}</script>",
+    );
+    let media = oxide_engine::MediaContext {
+        width: 800.0,
+        height: 600.0,
+        ..Default::default()
+    };
+    let rendered = page.render(&media, &mut Fixed);
+    let (rect, url) = rendered.links().next().expect("the link");
+    assert_eq!(url.as_str(), "https://example.com/next");
+    let offsets = Default::default();
+    let at = |point| {
+        (
+            rendered.target_at(point, [0.0, 0.0], [800.0, 600.0], &offsets),
+            rendered.node_at(point, [0.0, 0.0], [800.0, 600.0], &offsets),
+        )
+    };
+    let (target, node) = at([rect.x + 1.0, rect.y + 1.0]);
+    assert!(matches!(target, Some(Target::Link(_))), "{target:?}");
+    assert_eq!(page.document().tag(node.unwrap()), Some("b"));
+
+    let row = element(&page, "row");
+    let (target, node) = at([150.0, rect.y + 45.0]);
+    assert_eq!(target, None);
+    assert_eq!(node, Some(row));
+}
+
+#[test]
+fn a_listener_added_later_makes_the_page_need_laying_out() {
+    let mut page = run("<p id=a></p><p id=b></p><script>
+           document.getElementById('a').onclick = () => {
+             document.getElementById('b').addEventListener('click', () => {});
+           };
+         </script>");
+    let (a, b) = (element(&page, "a"), element(&page, "b"));
+    assert!(!page.document().hears_clicks(b));
+    page.take_changes();
+    page.click_event(Some(a));
+    assert!(page.document().hears_clicks(b));
+    assert!(page.take_changes());
 }

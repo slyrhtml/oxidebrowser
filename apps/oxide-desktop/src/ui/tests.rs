@@ -18,6 +18,10 @@ struct Harness {
 
 impl Harness {
     fn open(fixture: &str) -> Self {
+        Self::open_with(fixture, false)
+    }
+
+    fn open_with(fixture: &str, javascript: bool) -> Self {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/fixtures")
             .join(fixture)
@@ -28,6 +32,7 @@ impl Harness {
             ui: Ui::new(Arc::new(|| {})),
         };
         let url = oxide_engine::Url::from_file_path(path).unwrap();
+        harness.ui.browser.settings.javascript = javascript;
         harness.ui.browser.apply(Action::Navigate(url.into()));
         harness.settle();
         harness
@@ -110,6 +115,36 @@ impl Harness {
         let tab = self.ui.browser.tabs.active().id;
         let state = self.ui.pages.state(tab).unwrap();
         state.page.as_deref().expect("a page")
+    }
+
+    /// The text of the element with this id.
+    fn read(&self, id: &str) -> String {
+        let document = self.page().document();
+        document.text_content(document.element_by_id(id).expect("the element"))
+    }
+
+    /// Clicks the middle of the text of the element with this id.
+    fn click_on(&mut self, id: &str) {
+        let tab = self.ui.browser.tabs.active().id;
+        let state = self.ui.pages.state(tab).unwrap();
+        let document = self.page().document();
+        let node = document.element_by_id(id).expect("the element");
+        let inside =
+            |hit: oxide_engine::NodeId| hit == node || document.ancestors(hit).any(|n| n == node);
+        let rendered = state.rendered().expect("a layout");
+        let rect = rendered
+            .display
+            .hits
+            .iter()
+            .find(|hit| hit.target.is_some_and(inside))
+            .expect("something to click")
+            .rect;
+        let view = self.ui.view.expect("a page view");
+        let pos = Pos2::new(
+            view.origin[0] + rect.x + rect.width.min(20.0) / 2.0 - state.scroll[0],
+            view.origin[1] + rect.y + rect.height / 2.0 - state.scroll[1],
+        );
+        self.click(pos);
     }
 
     fn field(&self, id: &str) -> String {
@@ -323,4 +358,55 @@ fn a_very_deep_document_is_laid_out_without_overflowing_the_stack() {
     let state = harness.ui.pages.state(tab).unwrap();
     assert!(state.error.is_none());
     assert!(state.rendered().is_some());
+}
+
+#[test]
+fn scripts_run_only_when_the_setting_is_on() {
+    let harness = Harness::open("script.html");
+    assert_eq!(harness.read("heading"), "JavaScript is off");
+    let harness = Harness::open_with("script.html", true);
+    assert_eq!(harness.page().notes, Vec::<String>::new());
+    assert_eq!(harness.read("heading"), "JavaScript is on");
+}
+
+#[test]
+fn a_scripted_page_answers_the_pointer_and_keyboard() {
+    let mut harness = Harness::open_with("script.html", true);
+    harness.click_on("count");
+    harness.click_on("count");
+    assert_eq!(harness.read("total"), "2");
+
+    harness.click_on("card");
+    let document = harness.page().document();
+    let card = document.element_by_id("card").unwrap();
+    assert_eq!(document.element(card).unwrap().attr("class"), Some("on"));
+
+    harness.click_on("item");
+    harness.text("milk");
+    assert_eq!(harness.read("echo"), "milk");
+    harness.key(Key::Enter, Modifiers::NONE);
+    assert!(
+        harness.read("list").ends_with("milk"),
+        "{}",
+        harness.read("list")
+    );
+    assert_eq!(harness.field("item"), "");
+    assert!(harness.url().ends_with("script.html"), "{}", harness.url());
+
+    harness.click_on("kept");
+    assert!(harness.url().ends_with("script.html"), "{}", harness.url());
+    assert_eq!(harness.read("said"), "Kept on this page.");
+    harness.click_on("followed");
+    assert!(harness.url().ends_with("second.html"), "{}", harness.url());
+}
+
+#[test]
+fn a_scripted_page_keeps_time() {
+    let mut harness = Harness::open_with("script.html", true);
+    let started = Instant::now();
+    while harness.read("clock") == "0" {
+        assert!(started.elapsed() < Duration::from_secs(10), "no timer ran");
+        std::thread::sleep(Duration::from_millis(50));
+        harness.frame(Vec::new());
+    }
 }

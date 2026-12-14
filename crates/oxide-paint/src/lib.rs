@@ -454,11 +454,12 @@ impl<'a> Painter<'a, '_> {
         let Some(element) = self.doc.element(node) else {
             return false;
         };
-        match element.name.as_str() {
+        let acts = match element.name.as_str() {
             "a" => element.attr("href").is_some(),
             "label" => labelled_control(self.doc, node).is_some(),
             _ => control_kind(self.doc, node).is_some(),
-        }
+        };
+        acts || self.doc.hears_clicks(node)
     }
 
     fn enclosing_target(&self, node: Option<NodeId>) -> Option<NodeId> {

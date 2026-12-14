@@ -153,7 +153,10 @@ impl Document {
 
     /// Records that a script acts on clicks on the node or inside it.
     pub fn listen(&mut self, id: NodeId) {
-        self.nodes[id.index()].listens = true;
+        // A page is laid out again so that the node can be clicked.
+        if !std::mem::replace(&mut self.nodes[id.index()].listens, true) {
+            self.revision += 1;
+        }
         self.listening = true;
     }
 

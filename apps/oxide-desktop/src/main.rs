@@ -20,6 +20,7 @@ Usage: oxide [options] [address ...]
 
 Each address opens in its own tab.
 
+  --javascript             run the scripts of pages (experimental)
   --screenshot <file.png>  render the interface to a PNG and exit
   --script <file.js>       run a script without a window and exit; repeat to
                            run several, one after another
@@ -37,6 +38,7 @@ struct Options {
     shot: screenshot::Shot,
     theme: Option<egui::ThemePreference>,
     settings: bool,
+    javascript: bool,
 }
 
 /// Returns `None` when help was requested.
@@ -48,6 +50,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, Stri
         shot: screenshot::Shot::default(),
         theme: None,
         settings: false,
+        javascript: false,
     };
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -57,6 +60,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, Stri
             "--screenshot" => options.screenshot = Some(value()?.into()),
             "--script" => options.scripts.push(value()?.into()),
             "--settings" => options.settings = true,
+            "--javascript" => options.javascript = true,
             "--size" => {
                 let size = value()?;
                 options.shot.size = size
@@ -90,6 +94,7 @@ fn run() -> Result<ExitCode, String> {
         shot,
         theme,
         settings,
+        javascript,
     } = options;
     if !scripts.is_empty() {
         return Ok(script::run(&scripts));
@@ -97,6 +102,7 @@ fn run() -> Result<ExitCode, String> {
     let build = move |ctx: egui::Context| {
         let mut ui = ui::Ui::new(Arc::new(move || ctx.request_repaint()));
         ui.chrome.show_settings = settings;
+        ui.browser.settings.javascript = javascript;
         if let Some(theme) = theme {
             ui.browser.settings.theme = theme;
         }

@@ -1,12 +1,15 @@
 //! Turning a loaded page into a layout and a display list.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     sync::{Arc, Mutex, PoisonError},
 };
 
 use oxide_css::{MediaContext, Stylesheet};
-use oxide_dom::{Document, NodeId, forms::FormState};
+use oxide_dom::{
+    Document, NodeId,
+    forms::{FormState, control_kind, labelled_control},
+};
 use oxide_layout::{Rect, TextMeasurer};
 use oxide_network::Url;
 use oxide_paint::{Bitmap, DisplayList, Images, ScrollOffsets};
@@ -53,8 +56,8 @@ pub struct Rendered {
     pub display: DisplayList,
     /// Where each `<a>` element in the display list leads.
     urls: HashMap<NodeId, Url>,
-    /// The controls and labels in the display list.
-    controls: HashSet<NodeId>,
+    /// The control or label each node in the display list is in or is.
+    controls: HashMap<NodeId, NodeId>,
     /// Vertical positions that URL fragments can scroll to.
     pub anchors: HashMap<String, f32>,
     /// Background images the page shows that have not arrived, for
@@ -80,15 +83,25 @@ impl Rendered {
         viewport: [f32; 2],
         offsets: &ScrollOffsets,
     ) -> Option<Target<'_>> {
-        let placements = self.display.placements(scroll, viewport, offsets);
-        let at = [point[0] + scroll[0], point[1] + scroll[1]];
-        let node = self.display.target_at(at, &placements)?;
+        let node = self.node_at(point, scroll, viewport, offsets)?;
         if let Some(url) = self.urls.get(&node) {
             return Some(Target::Link(url));
         }
-        self.controls
-            .contains(&node)
-            .then_some(Target::Control(node))
+        self.controls.get(&node).copied().map(Target::Control)
+    }
+
+    /// The element a click at `point` lands on, if it is one that something
+    /// acts on, for [`Page::click_event`](crate::Page::click_event).
+    pub fn node_at(
+        &self,
+        point: [f32; 2],
+        scroll: [f32; 2],
+        viewport: [f32; 2],
+        offsets: &ScrollOffsets,
+    ) -> Option<NodeId> {
+        let placements = self.display.placements(scroll, viewport, offsets);
+        let at = [point[0] + scroll[0], point[1] + scroll[1]];
+        self.display.target_at(at, &placements)
     }
 
     /// The link under `point`, as [`target_at`](Self::target_at) finds it.
@@ -107,10 +120,13 @@ impl Rendered {
 
     /// A control's area, before any scrolling or clipping.
     pub fn control_rect(&self, control: NodeId) -> Option<Rect> {
-        self.display
-            .hits
-            .iter()
+        let hits = &self.display.hits;
+        hits.iter()
             .find(|hit| hit.target == Some(control))
+            .or_else(|| {
+                hits.iter()
+                    .find(|hit| hit.target.and_then(|n| self.controls.get(&n)) == Some(&control))
+            })
             .map(|hit| hit.rect)
     }
 
@@ -222,12 +238,32 @@ impl Snapshot {
         );
 
         let mut urls = HashMap::new();
-        let mut controls = HashSet::new();
+        let mut controls = HashMap::new();
+        // What scripts listen to is a target too, so a hit may be inside the
+        // link or control that acts.
         for node in display.hits.iter().filter_map(|hit| hit.target) {
-            if self.document.tag(node) != Some("a") {
-                controls.insert(node);
-            } else if let Some(url) = self.resolve(node) {
-                urls.insert(node, url);
+            let document = &self.document;
+            let mut around =
+                std::iter::successors(Some(node), |&n| document.parent(n)).filter_map(|n| {
+                    let element = document.element(n)?;
+                    if element.name == "a" {
+                        element.attr("href").map(|_| (n, true))
+                    } else {
+                        let acts = control_kind(document, n).is_some()
+                            || element.name == "label" && labelled_control(document, n).is_some();
+                        acts.then_some((n, false))
+                    }
+                });
+            match around.next() {
+                Some((link, true)) => {
+                    if let Some(url) = self.resolve(link) {
+                        urls.insert(node, url);
+                    }
+                }
+                Some((control, false)) => {
+                    controls.insert(node, control);
+                }
+                None => {}
             }
         }
         let mut anchors = HashMap::new();

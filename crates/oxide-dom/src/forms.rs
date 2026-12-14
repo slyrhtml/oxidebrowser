@@ -213,6 +213,11 @@ impl FormState {
         self.checked.insert(node, checked);
     }
 
+    /// Puts every box back as it was in `before`, when a click is undone.
+    pub fn restore_checks(&mut self, before: &FormState) {
+        self.checked.clone_from(&before.checked);
+    }
+
     /// Ticks or unticks a checkbox, or picks a radio button.
     pub fn activate_check(&mut self, doc: &Document, node: NodeId) {
         match control_kind(doc, node) {
