@@ -33,14 +33,20 @@ never reach privileged browser capabilities.
 - Pages run no scripts unless the user turns them on.
 - With scripts on (`--javascript` or the setting), a page's code runs in the
   interpreter, inside the browser process, with no sandbox. It is given its own
-  document and forms and no way to reach files or the network. Time, memory,
+  document and forms, and no direct way to reach files. It can cause requests
+  with `import` and `import()` while the page loads, and by writing styles that
+  name background images, both under the same rules as the page's own markup: a
+  web page cannot name a local file, nor a secure page an insecure address.
+  Unlike other browsers Oxide checks no CORS headers, so a page can read what a
+  module from another server exports, including one on the local network. Time, memory,
   recursion, nodes and tree depth are limited, and a panic in the interpreter is
   caught. Content Security Policy is **not** honoured, so injected script that a
   policy would block does run. Do not turn scripts on for a page you would not
   trust.
-- `oxide --script` runs a file you name. A script can only compute and write to
-  the console: it is given no access to files or the network. Its steps, memory,
-  recursion, string and array sizes are limited. The limits are not a sandbox
+- `oxide --script` runs a file you name. A script can compute, write to the
+  console and import other `.js` and `.mjs` files from the disk. It is given no
+  other access to files and none to the network. Its steps, memory, recursion,
+  string and array sizes are limited. The limits are not a sandbox
   for hostile code: the interpreter runs inside the browser process.
 - SVG is read by Oxide's HTML parser, not an XML one, so document type entities
   are never expanded and no other files are read. The shapes, `<use>` repeats,

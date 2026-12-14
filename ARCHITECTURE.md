@@ -18,7 +18,7 @@ URL -> fetch -> decode -> HTML tokenizer -> tree builder -> Document
 | `oxide-layout` | Block and inline layout | partial |
 | `oxide-paint` | Display list | partial |
 | `oxide-svg` | SVG reader and rasterizer | partial |
-| `oxide-script` | JavaScript parser and interpreter ([ADR 0005](docs/architecture/0005-oxide-script.md)); the engine gives it a DOM ([ADR 0006](docs/architecture/0006-dom-for-scripts.md), [ADR 0007](docs/architecture/0007-waiting-functions.md)) | partial |
+| `oxide-script` | JavaScript parser and interpreter ([ADR 0005](docs/architecture/0005-oxide-script.md)); the engine gives it a DOM ([ADR 0006](docs/architecture/0006-dom-for-scripts.md), [ADR 0007](docs/architecture/0007-waiting-functions.md), [ADR 0008](docs/architecture/0008-modules.md)) | partial |
 | `oxide-network` | Loading and access policy | partial |
 | `oxide-engine` | Ties the pipeline together ([ENGINE.md](ENGINE.md)) | partial |
 | `oxide-gpu` | Fonts and wgpu drawing | partial |

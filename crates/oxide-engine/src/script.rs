@@ -84,8 +84,6 @@ struct Fetched<'a, 'b> {
     /// waits, so nothing more is fetched.
     fetch: Option<&'a mut Fetch<'b>>,
     began: Instant,
-    /// Module text fetched, in bytes.
-    bytes: usize,
 }
 
 impl<'a, 'b> Fetched<'a, 'b> {
@@ -94,7 +92,6 @@ impl<'a, 'b> Fetched<'a, 'b> {
             base: base.clone(),
             fetch,
             began,
-            bytes: 0,
         }
     }
 }
@@ -114,10 +111,6 @@ impl Modules for Fetched<'_, '_> {
         }
         let url = Url::parse(address).map_err(|_| "not a valid address".to_owned())?;
         let (at, text) = fetch(&url)?;
-        self.bytes += text.len();
-        if self.bytes > MAX_SOURCE {
-            return Err("the page has more module text than Oxide will run".to_owned());
-        }
         Ok(ModuleSource {
             text,
             address: at.into(),

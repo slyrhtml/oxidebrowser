@@ -19,7 +19,8 @@ Status words: **implemented**, **partial**, **planned**, **unsupported**.
 
 Pages run no scripts unless asked to: start Oxide with `--javascript`, or tick
 "Run JavaScript" in the settings and reload. `oxide --script file.js` runs
-script files without a window, and they have no `document`, `window` or timers.
+script files without a window, and a `.mjs` file as a module; they have no
+`document`, `window` or timers.
 
 **The language.** The expressions and statements of ES5 with labels, getters and
 setters, `let` and `const` (each turn of a loop has its own), arrow functions,
@@ -28,7 +29,8 @@ keys, methods, `**`, `?.`, `??`, the logical assignments, `"use strict"`,
 closures, `this`, prototypes, `new`, `instanceof` and exceptions. Destructuring
 of arrays and objects, with defaults and rest. Classes, with `extends`, `super`,
 getters, setters, public fields and static members. `async` functions, arrows
-and methods, and `await` inside them.
+and methods, and `await` inside them. Modules: every form of `import` and
+`export` with live bindings and cycles, `import()` and `import.meta.url`.
 
 **Built in.** `Object`, `Function` (`call`, `apply`, `bind`), `Array`, `String`,
 `Number`, `Boolean`, `Math`, `Error` and its four usual kinds, `parseInt`,
@@ -41,10 +43,11 @@ literals are read, but their patterns are not checked and match nothing. String
 methods take plain text only.
 
 **Not read at all**, and reported as such: generators, `for await`, `await`
-outside an `async` function, modules, `with`, tagged templates, `BigInt`, private names, `static` blocks,
-`new.target`, escapes in identifiers, `super` in object literals, assigning to
-`super.name`, and `await` in a pattern, a class's heading or keys, or what
-`delete` is applied to.
+outside an `async` function (in a module too), import attributes, `with`,
+tagged templates, `BigInt`, private names, `static` blocks, `new.target`,
+escapes in identifiers, `super` in object literals, assigning to `super.name`,
+and `await` in a pattern, a class's heading or keys, or what `delete` is
+applied to.
 
 **Differs from the standard.** Some errors required before a script runs, such
 as a `let` name declared twice in a function, are not reported. `arguments` does
@@ -63,16 +66,25 @@ objects ends at that limit. Calls nest up to 5,000 deep, fewer through
 built-ins that call back and far fewer through `async` functions: about 900 in a
 debug build.
 
-On 14 December 2026 the parser read 24 of 36 scripts: all 8 popular libraries
-and 16 of 28 scripts from MDN, GitHub, Tailwind, rust-lang.org and Wikipedia. Of
-the other 12, 10 stop at modules, one at `for await` and one at generators.
-Those scripts have only been read, never run. Test262 has not been run.
+On 14 December 2026 the parser read 30 of 36 scripts: all 8 popular libraries
+and 22 of 28 scripts from MDN, GitHub, Tailwind, rust-lang.org and Wikipedia,
+some of them modules. Of the other six, two stop at tagged templates, two at
+private names, one at `for await` and one at generators. Those scripts have only
+been read, never run. Test262 has not been run.
 
 ### In a page
 
 Inline and external classic scripts run in document order after the whole page
-is parsed, then those marked `defer` or `async`, then `DOMContentLoaded` and
-`load`. Modules are skipped, and `nomodule` scripts run.
+is parsed. Then come those marked `defer` or `async` and the module scripts, in
+the order written, then `DOMContentLoaded` and `load`. `nomodule` scripts are
+skipped.
+
+**Modules.** `<script type=module>`, inline or with `src`. A module's imports
+are all fetched before any of it runs, one after another, and each module runs
+once. An address has to be relative (`/`, `./`, `../`) or whole: there are no
+import maps, so bare names such as `import "react"` fail. CORS is not checked.
+`import()` fetches only while the page loads; in an event handler or timer
+afterwards it can give only a module the page already has.
 
 **What scripts have.** `document` with `getElementById`, `querySelector(All)`,
 `getElementsByTagName` and `ClassName`, `createElement`, `createTextNode`,
@@ -103,7 +115,8 @@ resize, `keyup` or `keypress` events.
 - `<noscript>` content is shown even when scripts run.
 
 **Limits.** At most 64 scripts and 4 MB of script a page, external ones up to
-2 MB each. A script is stopped after 20 million
+2 MB each. Modules come on top of that: up to 512 and 8 MB of them, and none
+fetched after 20 seconds. A script is stopped after 20 million
 statements and expressions while loading, and a handler or round of timers
 after 5 million; a page stopped three times gets no more. A page may hold 128 MB and add 100,000 nodes. With nothing collected, a
 page left open with busy timers will in time reach the memory limit. Timers of
