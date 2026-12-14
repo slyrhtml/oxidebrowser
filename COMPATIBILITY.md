@@ -219,7 +219,8 @@ Grid: templates with lengths, percentages, `fr`, `auto`, `min-content`,
 `max-content`, `minmax()`, `fit-content()` and `repeat()`, including
 `auto-fill` and `auto-fit`; named areas; placement by line number, span or area
 name; automatic placement by row or column, with `dense`; implicit tracks; gaps
-and alignment. Named lines are ignored and subgrid is unsupported. Sizing is
+and alignment. Lines can be named, except inside an automatic `repeat()`; subgrid is
+unsupported. Sizing is
 simplified: an item spanning tracks shares what it needs equally between them.
 A column does not grow past the room it has for content that can scroll or be
 cut off.

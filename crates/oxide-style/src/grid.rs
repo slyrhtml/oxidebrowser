@@ -1,7 +1,7 @@
 //! Grid properties: what they compute to, and how they are parsed.
 //!
-//! Named lines (`[name]`) are accepted and ignored, so placing an item by one
-//! leaves it to be placed automatically. Subgrid is not supported.
+//! Lines can be named with `[name]`, though not inside `repeat(auto-fill)` or
+//! `auto-fit`. Subgrid is not supported.
 
 use std::sync::Arc;
 
@@ -14,6 +14,8 @@ use crate::{
 
 /// Most tracks a template can have, and the highest line an item can name.
 pub const MAX_TRACKS: usize = 1000;
+/// Most line names one template keeps.
+const MAX_NAMES: usize = 4000;
 
 /// One side of a track's size.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -57,11 +59,39 @@ pub struct AutoRepeat {
     pub tracks: Vec<Track>,
 }
 
+/// A `[name]` given to a line of a template.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LineName {
+    pub name: Arc<str>,
+    /// The line, counting from zero among `Template::tracks`.
+    pub line: usize,
+    /// Whether it follows the automatic repetition, whose tracks then come
+    /// before it as well.
+    pub after_repeat: bool,
+}
+
 /// A `grid-template-columns` or `-rows` list.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Template {
     pub tracks: Vec<Track>,
     pub repeat: Option<AutoRepeat>,
+    pub names: Vec<LineName>,
+}
+
+impl Template {
+    fn name_line(&mut self, names: &[Token]) {
+        for token in names {
+            if let Token::Ident(name) = token
+                && self.names.len() < MAX_NAMES
+            {
+                self.names.push(LineName {
+                    name: name.as_str().into(),
+                    line: self.tracks.len(),
+                    after_repeat: self.repeat.is_some(),
+                });
+            }
+        }
+    }
 }
 
 /// A rectangle named by `grid-template-areas`, as line indices from zero.
@@ -111,10 +141,12 @@ pub(crate) static INITIAL: GridStyle = GridStyle {
     columns: Template {
         tracks: Vec::new(),
         repeat: None,
+        names: Vec::new(),
     },
     rows: Template {
         tracks: Vec::new(),
         repeat: None,
+        names: Vec::new(),
     },
     auto_columns: Vec::new(),
     auto_rows: Vec::new(),
@@ -223,14 +255,53 @@ fn track(part: &[Token], units: Units) -> Option<Track> {
     })
 }
 
+/// One piece of a track list.
+enum Segment<'a> {
+    /// The inside of a `[...]`.
+    Names(&'a [Token]),
+    Part(&'a [Token]),
+}
+
+/// Splits a track list into line names and the values between them.
+fn segments(mut value: &[Token]) -> Vec<Segment<'_>> {
+    let mut out = Vec::new();
+    loop {
+        // Brackets inside a function are left to whoever reads its arguments.
+        let mut depth = 0usize;
+        let open = value.iter().position(|token| {
+            match token {
+                Token::Function(_) | Token::LeftParen => depth += 1,
+                Token::RightParen => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            depth == 0 && *token == Token::LeftBracket
+        });
+        let Some(open) = open else {
+            out.extend(components(value).into_iter().map(Segment::Part));
+            return out;
+        };
+        out.extend(components(&value[..open]).into_iter().map(Segment::Part));
+        let inside = &value[open + 1..];
+        let close = inside.iter().position(|t| *t == Token::RightBracket);
+        out.push(Segment::Names(&inside[..close.unwrap_or(inside.len())]));
+        value = close.map_or(&[][..], |close| &inside[close + 1..]);
+    }
+}
+
 /// A list of tracks, with any `repeat()`s.
 pub(crate) fn template(value: &[Token], units: Units) -> Option<Template> {
     if keyword(value).as_deref() == Some("none") {
         return Some(Template::default());
     }
-    let value = unnamed(value);
     let mut out = Template::default();
-    for part in components(&value) {
+    for segment in segments(value) {
+        let part = match segment {
+            Segment::Names(names) => {
+                out.name_line(names);
+                continue;
+            }
+            Segment::Part(part) => part,
+        };
         match part {
             [Token::Function(name), inner @ .., Token::RightParen]
                 if name.eq_ignore_ascii_case("repeat") =>
@@ -238,9 +309,13 @@ pub(crate) fn template(value: &[Token], units: Units) -> Option<Template> {
                 let [count, list] = arguments(inner)[..] else {
                     return None;
                 };
-                let tracks = components(list)
-                    .into_iter()
-                    .map(|part| track(part, units))
+                let list = segments(list);
+                let tracks = list
+                    .iter()
+                    .filter_map(|segment| match segment {
+                        Segment::Part(part) => Some(track(part, units)),
+                        Segment::Names(_) => None,
+                    })
                     .collect::<Option<Vec<_>>>()?;
                 if tracks.is_empty() || tracks.len() > MAX_TRACKS {
                     return None;
@@ -270,7 +345,13 @@ pub(crate) fn template(value: &[Token], units: Units) -> Option<Template> {
                 let room = MAX_TRACKS - out.tracks.len().min(MAX_TRACKS);
                 let times = (*n as usize).min(room / tracks.len());
                 for _ in 0..times {
-                    out.tracks.extend_from_slice(&tracks);
+                    let mut next = tracks.iter();
+                    for segment in &list {
+                        match segment {
+                            Segment::Names(names) => out.name_line(names),
+                            Segment::Part(_) => out.tracks.extend(next.next()),
+                        }
+                    }
                 }
             }
             part => out.tracks.push(track(part, units)?),

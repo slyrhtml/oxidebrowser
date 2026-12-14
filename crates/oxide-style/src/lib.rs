@@ -35,7 +35,8 @@ pub use computed::{
 pub use generated::Generated;
 pub use gradient::{Direction, Extent, Gradient, GradientShape, Stop};
 pub use grid::{
-    Area, AutoRepeat, Breadth, GridLine, GridStyle, MAX_TRACKS, RepeatKind, Template, Track,
+    Area, AutoRepeat, Breadth, GridLine, GridStyle, LineName, MAX_TRACKS, RepeatKind, Template,
+    Track,
 };
 pub use matching::{Matcher, matches};
 pub use oxide_css::PseudoElement;

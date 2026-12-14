@@ -64,13 +64,13 @@ fn request(
     start: &GridLine,
     end: &GridLine,
     explicit: usize,
-    named: impl Fn(&str) -> Option<(usize, usize)>,
+    named: impl Fn(&str, bool) -> Option<usize>,
 ) -> Request {
     let resolve = |line: &GridLine, is_end: bool| match line {
         GridLine::Number(n) if *n > 0 => Some(*n as usize - 1),
         // Counted back from the last explicit line.
         GridLine::Number(n) => Some((explicit + 1).saturating_sub(n.unsigned_abs() as usize)),
-        GridLine::Name(name) => named(name).map(|(a, b)| if is_end { b } else { a }),
+        GridLine::Name(name) => named(name, is_end),
         GridLine::Auto | GridLine::Span(_) => None,
     };
     let span = |line: &GridLine| match line {
@@ -515,8 +515,55 @@ fn length_gap(length: Length, base: Option<f32>) -> f32 {
     length.resolve_in(base).unwrap_or(0.0).max(0.0)
 }
 
-fn named_area<'a>(areas: &'a [Area], name: &str) -> Option<&'a Area> {
-    areas.iter().find(|a| a.name == name)
+/// The line an item means by a name, along one axis. An area names its own
+/// edges, and `name` alone also finds a line called `name-start` or `name-end`
+/// before one called just `name`.
+fn named_line(
+    name: &str,
+    is_end: bool,
+    areas: &[Area],
+    edges: impl Fn(&Area) -> (usize, usize),
+    lines: &[(&str, usize)],
+) -> Option<usize> {
+    let area = |name: &str| areas.iter().find(|a| a.name == name);
+    let line = |wanted: &dyn Fn(&str) -> bool| {
+        lines
+            .iter()
+            .find_map(|&(name, at)| wanted(name).then_some(at))
+    };
+    let side = if is_end { "-end" } else { "-start" };
+    area(name)
+        .map(|a| {
+            let (start, end) = edges(a);
+            if is_end { end } else { start }
+        })
+        .or_else(|| line(&|l| l.strip_suffix(side) == Some(name)))
+        .or_else(|| line(&|l| l == name))
+        .or_else(|| {
+            // The edge of an area asked for by its full name.
+            let (start, end) = (name.strip_suffix("-start"), name.strip_suffix("-end"));
+            start
+                .and_then(area)
+                .map(|a| edges(a).0)
+                .or_else(|| end.and_then(area).map(|a| edges(a).1))
+        })
+}
+
+/// A template's line names at the lines they fall on once `count` tracks have
+/// come of it.
+fn line_names(template: &Template, count: usize) -> Vec<(&str, usize)> {
+    let repeated = count.saturating_sub(template.tracks.len());
+    let mut names: Vec<(&str, usize)> = template
+        .names
+        .iter()
+        .map(|n| {
+            let after = if n.after_repeat { repeated } else { 0 };
+            (&*n.name, n.line + after)
+        })
+        .collect();
+    // The first line of a name is the one that counts.
+    names.sort_by_key(|&(_, line)| line);
+    names
 }
 
 /// The items in their tracks, and the tracks of each axis.
@@ -549,17 +596,23 @@ fn plan<'t>(
         .map(|a| a.rows.1)
         .fold(explicit_rows.len(), usize::max);
 
+    let column_names = line_names(&grid.columns, explicit_columns.len());
+    let row_names = line_names(&grid.rows, explicit_rows.len());
+
     let mut nodes: Vec<&LayoutBox> = children.iter().filter(|c| !c.style.out_of_flow()).collect();
     nodes.sort_by_key(|n| n.style.flex.order);
     let requests: Vec<(Request, Request)> = nodes
         .iter()
         .map(|node| {
             let item = node.style.grid();
-            let columns = request(&item.column_start, &item.column_end, column_count, |name| {
-                named_area(&grid.areas, name).map(|a| a.columns)
-            });
-            let rows = request(&item.row_start, &item.row_end, row_count, |name| {
-                named_area(&grid.areas, name).map(|a| a.rows)
+            let columns = request(
+                &item.column_start,
+                &item.column_end,
+                column_count,
+                |name, end| named_line(name, end, &grid.areas, |a| a.columns, &column_names),
+            );
+            let rows = request(&item.row_start, &item.row_end, row_count, |name, end| {
+                named_line(name, end, &grid.areas, |a| a.rows, &row_names)
             });
             // The major axis is the one that grows as items are added.
             if grid.flow_column {

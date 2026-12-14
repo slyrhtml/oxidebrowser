@@ -839,3 +839,26 @@ fn a_table_grows_until_percentage_columns_can_be_met() {
     assert_eq!(rect(&result, "mid").width, 200.0);
     assert_eq!(rect(&result, "last").width, 100.0);
 }
+
+#[test]
+fn grid_items_are_placed_by_named_lines() {
+    let result = run(
+        ".g { display: grid; grid-template-columns:
+              [full-start] 50px [content-start] repeat(2, [col] 100px) [content-end]
+              1fr [full-end] }
+         .g > div { height: 10px }
+         #a { grid-column: content } #b { grid-column: full }
+         #c { grid-column: col } #d { grid-column: col / full-end }
+         .h { display: grid; grid-template-columns: 100px 100px;
+              grid-template-areas: 'side main' }
+         #e { grid-column: main-start / main-end }",
+        "<div class=g><div id=a></div><div id=b></div><div id=c></div><div id=d></div></div>
+         <div class=h><div id=e></div></div>",
+    );
+    let across = |id| (rect(&result, id).x, rect(&result, id).width);
+    assert_eq!(across("a"), (50.0, 200.0));
+    assert_eq!(across("b"), (0.0, 400.0));
+    assert_eq!(across("c"), (50.0, 100.0));
+    assert_eq!(across("d"), (50.0, 350.0));
+    assert_eq!(across("e"), (100.0, 100.0));
+}
