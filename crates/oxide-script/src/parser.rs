@@ -2031,6 +2031,11 @@ impl Parser<'_> {
                 "null" => Expr::Null,
                 "this" => Expr::This,
                 "function" => return self.function_expression(false),
+                // After another operator: `!async function () {}`.
+                "async" if self.before_function()? => {
+                    self.advance()?;
+                    return self.function_expression(true);
+                }
                 "class" => return self.class_expression(),
                 "super" => return self.super_expression(),
                 "import" => return self.import_expression(),

@@ -1215,6 +1215,16 @@ fn async_functions_wait() {
 }
 
 #[test]
+fn async_functions_can_follow_an_operator() {
+    later(&[(
+        "out.push(typeof async function () {}, !async function () {});
+         (async () => await async function () { return 'in' }())().then(v => out.push(v));
+         void async function () { out.push(await 'gone') }();",
+        "[ 'function', false, 'gone', 'in' ]",
+    )]);
+}
+
+#[test]
 fn await_works_wherever_an_expression_does() {
     let run = |body: &str, expected: &str| {
         let source = format!(
