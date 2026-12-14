@@ -33,8 +33,59 @@ pub enum DeclKind {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Declarator {
-    pub name: Name,
+    pub pattern: Pattern,
     pub value: Option<Expr>,
+}
+
+/// What a value is given to: one name, or several taken out of it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Pattern {
+    Name(Name),
+    /// A member, which only assignment can give to.
+    Member(Box<Expr>),
+    /// `[a, , b = 1, ...c]`; `None` is a hole.
+    Array {
+        elements: Vec<Option<Element>>,
+        rest: Option<Box<Pattern>>,
+    },
+    /// `{ a, b: c = 1, ...d }`
+    Object {
+        properties: Vec<(Key, Element)>,
+        rest: Option<Box<Pattern>>,
+    },
+}
+
+/// A pattern with what it gets if there is nothing for it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Element {
+    pub pattern: Pattern,
+    pub default: Option<Expr>,
+}
+
+impl Pattern {
+    /// Calls `each` with every name the pattern gives a value to.
+    pub(crate) fn names(&self, each: &mut impl FnMut(&Name)) {
+        match self {
+            Pattern::Name(name) => each(name),
+            Pattern::Member(_) => {}
+            Pattern::Array { elements, rest } => {
+                for element in elements.iter().flatten() {
+                    element.pattern.names(each);
+                }
+                if let Some(rest) = rest {
+                    rest.names(each);
+                }
+            }
+            Pattern::Object { properties, rest } => {
+                for (_, element) in properties {
+                    element.pattern.names(each);
+                }
+                if let Some(rest) = rest {
+                    rest.names(each);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -62,8 +113,7 @@ pub enum StmtKind {
         of: bool,
         /// `None` if the target is not declared here.
         declared: Option<DeclKind>,
-        /// A name or a member.
-        target: Expr,
+        target: Pattern,
         object: Expr,
         body: Box<Stmt>,
     },
@@ -98,7 +148,7 @@ pub enum StmtKind {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Catch {
-    pub name: Option<Name>,
+    pub parameter: Option<Pattern>,
     pub body: Vec<Stmt>,
 }
 
@@ -112,8 +162,8 @@ pub struct Case {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Function {
     pub name: Option<Name>,
-    pub parameters: Vec<Parameter>,
-    pub rest: Option<Name>,
+    pub parameters: Vec<Element>,
+    pub rest: Option<Pattern>,
     /// An arrow with an expression for a body returns it.
     pub body: Vec<Stmt>,
     /// Arrows take `this` and `arguments` from around them.
@@ -126,12 +176,6 @@ pub struct Function {
     /// Whether `arguments` is mentioned, here or in an arrow inside. It may say
     /// so when it is only a property of that name.
     pub uses_arguments: bool,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Parameter {
-    pub name: Name,
-    pub default: Option<Expr>,
 }
 
 /// An element of an array or an argument, perhaps written `...value`.
@@ -160,6 +204,12 @@ pub enum Property {
         function: Arc<Function>,
     },
     Spread(Expr),
+    /// `{ a = 1 }`, which is only part of a pattern. A parsed script has none
+    /// left.
+    Default {
+        name: Name,
+        value: Expr,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -296,6 +346,11 @@ pub enum Expr {
     /// A chain with `?.` in it, all of which is skipped when one finds
     /// nothing.
     OptionalChain(Box<Expr>),
+    /// `[a, b] = value` and `({ a } = value)`.
+    Destructure {
+        pattern: Box<Pattern>,
+        value: Box<Expr>,
+    },
     /// The comma operator.
     Sequence(Vec<Expr>),
 }

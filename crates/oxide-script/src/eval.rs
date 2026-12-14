@@ -38,6 +38,14 @@ struct Frame {
     strict: bool,
 }
 
+/// How a pattern's names get their values.
+#[derive(Clone, Copy)]
+enum Give {
+    /// The first one, of a `let`, `const` or parameter.
+    First,
+    Assign,
+}
+
 /// What can be assigned to.
 enum Reference {
     Name(Name),
@@ -101,13 +109,20 @@ impl Interp {
         for statement in &program.body {
             if let StmtKind::Declare(DeclKind::Let | DeclKind::Const, list) =
                 &unlabelled(statement).kind
-                && let Some(taken) = list
-                    .iter()
-                    .find(|d| self.scope(ROOT).position(&d.name).is_some())
             {
-                self.line = statement.line;
-                let message = format!("`{}` has already been declared", taken.name);
-                return Err(self.error(Thrown::Syntax, message));
+                let mut taken = None;
+                for declarator in list {
+                    declarator.pattern.names(&mut |name| {
+                        if self.scope(ROOT).position(name).is_some() {
+                            taken = Some(name.clone());
+                        }
+                    });
+                }
+                if let Some(taken) = taken {
+                    self.line = statement.line;
+                    let message = format!("`{taken}` has already been declared");
+                    return Err(self.error(Thrown::Syntax, message));
+                }
             }
         }
         let global = self.global;
@@ -125,8 +140,7 @@ impl Interp {
             match &unlabelled(statement).kind {
                 StmtKind::Declare(kind @ (DeclKind::Let | DeclKind::Const), list) => {
                     for declarator in list {
-                        let access = access_of(*kind);
-                        self.scope_mut(ROOT).declare(&declarator.name, None, access);
+                        self.declare_names(ROOT, &declarator.pattern, access_of(*kind));
                     }
                 }
                 StmtKind::Function(function) => {
@@ -152,9 +166,7 @@ impl Interp {
             match &unlabelled(statement).kind {
                 StmtKind::Declare(kind @ (DeclKind::Let | DeclKind::Const), list) => {
                     for declarator in list {
-                        let access = access_of(*kind);
-                        self.scope_mut(frame.scope)
-                            .declare(&declarator.name, None, access);
+                        self.declare_names(frame.scope, &declarator.pattern, access_of(*kind));
                     }
                 }
                 StmtKind::Function(function) => {
@@ -217,21 +229,22 @@ impl Interp {
             }
             StmtKind::Declare(kind, list) => {
                 for declarator in list {
-                    let value = match &declarator.value {
-                        Some(expr) => {
-                            let name = self.key(&declarator.name);
+                    let value = match (&declarator.value, &declarator.pattern) {
+                        (Some(expr), Pattern::Name(name)) => {
+                            let name = self.key(name);
                             Some(self.eval_named(frame, expr, &name)?)
                         }
-                        None => None,
+                        (Some(expr), _) => Some(self.eval(frame, expr)?),
+                        (None, _) => None,
                     };
                     match (kind, value) {
                         (DeclKind::Var, Some(value)) => {
-                            self.write_name(frame, &declarator.name, value)?;
+                            self.bind(frame, &declarator.pattern, value, Give::Assign)?;
                         }
                         (DeclKind::Var, None) => {}
                         (_, value) => {
                             let value = value.unwrap_or(Value::Undefined);
-                            self.initialize(frame, &declarator.name, value);
+                            self.bind(frame, &declarator.pattern, value, Give::First)?;
                         }
                     }
                 }
@@ -460,21 +473,22 @@ impl Interp {
     fn exec_each(
         &mut self,
         frame: &mut Frame,
-        (declared, target, body): (Option<DeclKind>, &Expr, &Stmt),
+        (declared, target, body): (Option<DeclKind>, &Pattern, &Stmt),
         value: Value,
         lexical: bool,
     ) -> Eval<Flow> {
         self.step(1)?;
-        if lexical && let (Some(kind), Expr::Name(name)) = (declared, target) {
+        if lexical && let Some(kind) = declared {
             let outside = self.enter(frame);
-            self.scope_mut(frame.scope)
-                .declare(name, Some(value), access_of(kind));
-            let ran = self.exec(frame, body);
+            self.declare_names(frame.scope, target, access_of(kind));
+            let ran = match self.bind(frame, target, value, Give::First) {
+                Ok(()) => self.exec(frame, body),
+                Err(error) => Err(error),
+            };
             self.leave(frame, outside);
             return ran;
         }
-        let reference = self.reference(frame, target)?;
-        self.write(frame, &reference, value)?;
+        self.bind(frame, target, value, Give::Assign)?;
         self.exec(frame, body)
     }
 
@@ -482,7 +496,7 @@ impl Interp {
         &mut self,
         frame: &mut Frame,
         object: Value,
-        each: (Option<DeclKind>, &Expr, &Stmt),
+        each: (Option<DeclKind>, &Pattern, &Stmt),
         lexical: bool,
         labels: &[Name],
     ) -> Eval<Flow> {
@@ -568,11 +582,7 @@ impl Interp {
             let value = value.clone();
             self.calls = calls;
             let outside = self.enter(frame);
-            if let Some(name) = &handler.name {
-                self.scope_mut(frame.scope)
-                    .declare(name, Some(value), Access::Changeable);
-            }
-            ran = self.exec_block(frame, &handler.body);
+            ran = self.exec_catch(frame, handler, value);
             self.leave(frame, outside);
         }
         if let Some(finalizer) = finalizer
@@ -585,6 +595,14 @@ impl Interp {
             }
         }
         ran
+    }
+
+    fn exec_catch(&mut self, frame: &mut Frame, handler: &Catch, thrown: Value) -> Eval<Flow> {
+        if let Some(parameter) = &handler.parameter {
+            self.declare_names(frame.scope, parameter, Access::Changeable);
+            self.bind(frame, parameter, thrown, Give::First)?;
+        }
+        self.exec_block(frame, &handler.body)
     }
 
     fn exec_switch(&mut self, frame: &mut Frame, value: &Expr, cases: &[Case]) -> Eval<Flow> {
@@ -626,6 +644,105 @@ impl Interp {
             }
         }
         Ok(Flow::Normal)
+    }
+
+    // Patterns.
+
+    /// Declares a pattern's names, which have no value until they are bound.
+    fn declare_names(&mut self, scope: ScopeId, pattern: &Pattern, access: Access) {
+        pattern.names(&mut |name| self.scope_mut(scope).declare(name, None, access));
+    }
+
+    /// Gives the names in a pattern their parts of `value`.
+    fn bind(&mut self, frame: &mut Frame, pattern: &Pattern, value: Value, how: Give) -> Eval<()> {
+        match pattern {
+            Pattern::Name(name) => match how {
+                Give::First => self.initialize(frame, name, value),
+                Give::Assign => self.write_name(frame, name, value)?,
+            },
+            Pattern::Member(target) => {
+                let reference = self.reference(frame, target)?;
+                self.write(frame, &reference, value)?;
+            }
+            Pattern::Array { elements, rest } => {
+                let mut at = 0;
+                // Asked even of an empty pattern, to refuse what is no list.
+                if elements.is_empty() && rest.is_none() {
+                    self.next_of(&value, &mut at)?;
+                }
+                for element in elements {
+                    self.step(1)?;
+                    let next = self.next_of(&value, &mut at)?;
+                    if let Some(element) = element {
+                        let next = next.unwrap_or(Value::Undefined);
+                        self.bind_element(frame, element, next, how)?;
+                    }
+                }
+                if let Some(rest) = rest {
+                    let mut left = Vec::new();
+                    while let Some(next) = self.next_of(&value, &mut at)? {
+                        self.step(1)?;
+                        self.charge(24);
+                        left.push(Some(next));
+                    }
+                    let left = Value::Object(self.array(left));
+                    self.bind(frame, rest, left, how)?;
+                }
+            }
+            Pattern::Object { properties, rest } => {
+                if value.is_nullish() {
+                    let what = if matches!(value, Value::Null) {
+                        "null"
+                    } else {
+                        "undefined"
+                    };
+                    return Err(self.type_error(format!("cannot destructure {what}")));
+                }
+                let mut taken = Vec::new();
+                for (key, element) in properties {
+                    self.step(1)?;
+                    let key = self.eval_property_key(frame, key)?;
+                    let part = self.get_member(&value, &Value::String(key.clone()))?;
+                    self.bind_element(frame, element, part, how)?;
+                    taken.push(key);
+                }
+                if let Some(rest) = rest {
+                    let from = self.to_object(&value)?;
+                    let left = self.plain();
+                    for key in self.own_keys(from, true)? {
+                        self.step(1 + taken.len() as u64 / 8)?;
+                        if !taken.contains(&key) {
+                            self.charge(80);
+                            let part = self.get(from, &key)?;
+                            self.define(left, key, Property::plain(part));
+                        }
+                    }
+                    self.bind(frame, rest, Value::Object(left), how)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn bind_element(
+        &mut self,
+        frame: &mut Frame,
+        element: &Element,
+        mut value: Value,
+        how: Give,
+    ) -> Eval<()> {
+        if matches!(value, Value::Undefined)
+            && let Some(default) = &element.default
+        {
+            value = match &element.pattern {
+                Pattern::Name(name) => {
+                    let name = self.key(name);
+                    self.eval_named(frame, default, &name)?
+                }
+                _ => self.eval(frame, default)?,
+            };
+        }
+        self.bind(frame, &element.pattern, value, how)
     }
 
     // Names.
@@ -783,6 +900,11 @@ impl Interp {
                 Err(Abort::ShortCircuit) => Value::Undefined,
                 other => other?,
             },
+            Expr::Destructure { pattern, value } => {
+                let value = self.eval(frame, value)?;
+                self.bind(frame, pattern, value.clone(), Give::Assign)?;
+                value
+            }
             Expr::Sequence(list) => {
                 let mut last = Value::Undefined;
                 for expr in list {
@@ -900,6 +1022,10 @@ impl Interp {
                 crate::ast::Property::Spread(expr) => {
                     let value = self.eval(frame, expr)?;
                     self.copy_properties(&value, id)?;
+                }
+                // The parser leaves none outside patterns.
+                crate::ast::Property::Default { .. } => {
+                    return Err(self.type_error("this object cannot be made"));
                 }
             }
         }
@@ -1255,24 +1381,18 @@ impl Interp {
         }
         // A default may not use a parameter that comes after it.
         for parameter in &function.parameters {
-            self.scope_mut(frame.scope)
-                .declare(&parameter.name, None, Access::Changeable);
+            self.declare_names(frame.scope, &parameter.pattern, Access::Changeable);
         }
         for (at, parameter) in function.parameters.iter().enumerate() {
-            let mut value = arguments.get(at).cloned().unwrap_or(Value::Undefined);
-            if matches!(value, Value::Undefined)
-                && let Some(default) = &parameter.default
-            {
-                value = self.eval(frame, default)?;
-            }
-            self.initialize(frame, &parameter.name, value);
+            let value = arguments.get(at).cloned().unwrap_or(Value::Undefined);
+            self.bind_element(frame, parameter, value, Give::First)?;
         }
         if let Some(rest) = &function.rest {
             let after = arguments.iter().skip(function.parameters.len());
             let elements = after.cloned().map(Some).collect();
             let array = Value::Object(self.array(elements));
-            self.scope_mut(frame.scope)
-                .declare(rest, Some(array), Access::Changeable);
+            self.declare_names(frame.scope, rest, Access::Changeable);
+            self.bind(frame, rest, array, Give::First)?;
         }
         for name in &function.vars {
             if self.scope(frame.scope).position(name).is_none() {

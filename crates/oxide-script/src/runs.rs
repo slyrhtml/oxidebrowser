@@ -846,3 +846,83 @@ fn bad_json_is_refused() {
         ),
     ]);
 }
+
+#[test]
+fn destructuring_takes_values_apart() {
+    check(&[
+        (
+            "const [a, , b = 3, ...c] = [1, 2, undefined, 4, 5]; [a, b, c]",
+            "[ 1, 3, [ 4, 5 ] ]",
+        ),
+        (
+            "const { a, b: { c = 2 }, d = a + c, ...e } = { a: 1, b: {}, f: 4, g: 5 }; [a, c, d, e]",
+            "[ 1, 2, 3, { f: 4, g: 5 } ]",
+        ),
+        ("let [x, y] = 'hi'; y + x", "'ih'"),
+        ("let a = 1, b = 2; [a, b] = [b, a]; [a, b]", "[ 2, 1 ]"),
+        (
+            "let o = {}, p, q; ({ x: o.y, 'z': p, ['w']: q = 9 } = { x: 1, z: 2 }); [o, p, q]",
+            "[ { y: 1 }, 2, 9 ]",
+        ),
+        (
+            "let a, b; const r = ([a, [b] = [7]] = [1]); [a, b, r]",
+            "[ 1, 7, [ 1 ] ]",
+        ),
+        (
+            "var { length, 0: first } = 'abc'; [length, first]",
+            "[ 3, 'a' ]",
+        ),
+        (
+            "function f({ a, b = 2 }, [c] = [3], ...[d, e]) { return [a, b, c, d, e] } f({ a: 1 }, undefined, 4, 5)",
+            "[ 1, 2, 3, 4, 5 ]",
+        ),
+        (
+            "[[1, 2], [3, 4]].map(([a, b]) => a * b).concat([{ n: 5 }].map(({ n = 0 }) => n))",
+            "[ 2, 12, 5 ]",
+        ),
+        (
+            "const g = ({ a = 1 } = {}) => a; [g(), g({ a: 2 })]",
+            "[ 1, 2 ]",
+        ),
+        (
+            "let out = []; for (const [k, v] of Object.entries({ a: 1, b: 2 })) out.push(k + v); out",
+            "[ 'a1', 'b2' ]",
+        ),
+        (
+            "let fs = []; for (let [i] = [0]; i < 3; i++) fs.push(() => i); fs.map(f => f())",
+            "[ 0, 1, 2 ]",
+        ),
+        (
+            "let k, out = ''; for ([k] in { ab: 1, cd: 2 }) out += k; out",
+            "'ac'",
+        ),
+        ("try { throw { code: 7 } } catch ({ code }) { code }", "7"),
+        ("const [f = function () {}] = []; f.name", "'f'"),
+    ]);
+    throws(&[
+        ("const { a } = null", "TypeError: cannot destructure null"),
+        (
+            "const [a] = 5",
+            "TypeError: this value cannot be looped over with `of` or spread",
+        ),
+        (
+            "const [a = b, b] = []",
+            "ReferenceError: `b` cannot be used before its declaration",
+        ),
+    ]);
+    for source in [
+        "({ a = 1 })",
+        "f({ a = 1 })",
+        "let [a]",
+        "[a + 1] = []",
+        "let [a.b] = []",
+        "[...a, b] = []",
+        "let { a: 1 } = {}",
+        "({ a() {} } = {})",
+    ] {
+        assert!(
+            matches!(Realm::new().run(source), Err(ScriptError::Syntax(_))),
+            "{source}"
+        );
+    }
+}

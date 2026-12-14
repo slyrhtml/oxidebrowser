@@ -128,12 +128,17 @@ fn program(source: &str) -> Result<Program, SyntaxError> {
         nesting: 0,
         height: 0,
         facts: Facts::default(),
+        covers: Vec::new(),
     };
     let mut body = Vec::new();
     let mut prologue = true;
     while parser.current.token != Token::End {
         body.push(parser.statement()?);
         parser.directive(&body, &mut prologue);
+    }
+    if let Some(&at) = parser.covers.first() {
+        let message = "`=` in an object is only for destructuring";
+        return Err(parser.lexer.error(at, message, false));
     }
     let facts = parser.facts;
     Ok(Program {
@@ -155,6 +160,9 @@ struct Parser<'a> {
     /// How tall the tree just built is.
     height: u32,
     facts: Facts,
+    /// Where the `{ a = 1 }`s are that have not yet turned out to be part of a
+    /// pattern.
+    covers: Vec<usize>,
 }
 
 fn text(name: &str) -> Text {
@@ -163,6 +171,22 @@ fn text(name: &str) -> Text {
 
 fn is_target(expr: &Expr) -> bool {
     matches!(expr, Expr::Name(_) | Expr::Member { .. })
+}
+
+/// Whether a pattern gives values to names and nothing else.
+fn names_only(pattern: &Pattern) -> bool {
+    match pattern {
+        Pattern::Name(_) => true,
+        Pattern::Member(_) => false,
+        Pattern::Array { elements, rest } => {
+            elements.iter().flatten().all(|e| names_only(&e.pattern))
+                && rest.as_deref().is_none_or(names_only)
+        }
+        Pattern::Object { properties, rest } => {
+            properties.iter().all(|(_, e)| names_only(&e.pattern))
+                && rest.as_deref().is_none_or(names_only)
+        }
+    }
 }
 
 fn assign_op(token: &Token) -> Option<AssignOp> {
@@ -320,11 +344,97 @@ impl Parser<'_> {
         }
     }
 
+    /// Reads the name, or the pattern of names, that something is declared by.
+    fn pattern(&mut self) -> Parsed<Pattern> {
+        if self.is("{") || self.is("[") {
+            let written = self.primary()?;
+            return self.pattern_of(written, true);
+        }
+        Ok(Pattern::Name(self.binding()?))
+    }
+
+    /// Reads what was parsed as an expression as a pattern. A `declaration`
+    /// gives values to names only.
+    fn pattern_of(&mut self, written: Expr, declaration: bool) -> Parsed<Pattern> {
+        Ok(match written {
+            Expr::Name(name) => Pattern::Name(name),
+            Expr::Member { .. } if !declaration => Pattern::Member(Box::new(written)),
+            Expr::Array(items) => {
+                let count = items.len();
+                let mut elements = Vec::with_capacity(count);
+                let mut rest = None;
+                for (at, item) in items.into_iter().enumerate() {
+                    match item {
+                        None => elements.push(None),
+                        Some(Item {
+                            value,
+                            spread: true,
+                        }) => {
+                            if at + 1 != count {
+                                return self.fail("nothing can come after `...`");
+                            }
+                            rest = Some(Box::new(self.pattern_of(value, declaration)?));
+                        }
+                        Some(Item { value, .. }) => {
+                            elements.push(Some(self.element_of(value, declaration)?));
+                        }
+                    }
+                }
+                Pattern::Array { elements, rest }
+            }
+            Expr::Object(written) => {
+                let count = written.len();
+                let mut properties = Vec::with_capacity(count);
+                let mut rest = None;
+                for (at, property) in written.into_iter().enumerate() {
+                    match property {
+                        Property::Pair { key, value } => {
+                            properties.push((key, self.element_of(value, declaration)?));
+                        }
+                        Property::Default { name, value } => {
+                            // Now accounted for.
+                            self.covers.pop();
+                            let key = Key::Fixed(text(&name));
+                            let element = Element {
+                                pattern: Pattern::Name(name),
+                                default: Some(value),
+                            };
+                            properties.push((key, element));
+                        }
+                        Property::Spread(value) if at + 1 == count => {
+                            rest = Some(Box::new(self.pattern_of(value, declaration)?));
+                        }
+                        _ => return self.fail("this cannot be destructured into"),
+                    }
+                }
+                Pattern::Object { properties, rest }
+            }
+            _ => return self.fail("this cannot be assigned to"),
+        })
+    }
+
+    /// A part of a pattern, which may say what to use if there is nothing.
+    fn element_of(&mut self, written: Expr, declaration: bool) -> Parsed<Element> {
+        let (pattern, default) = match written {
+            Expr::Assign {
+                op: AssignOp::Set,
+                target,
+                value,
+            } => (self.pattern_of(*target, declaration)?, Some(*value)),
+            // Already read as a pattern, on seeing its `=`.
+            Expr::Destructure { pattern, value } => {
+                if declaration && !names_only(&pattern) {
+                    return self.fail("only names can be declared");
+                }
+                (*pattern, Some(*value))
+            }
+            other => (self.pattern_of(other, declaration)?, None),
+        };
+        Ok(Element { pattern, default })
+    }
+
     /// Reads the name something is declared by.
     fn binding(&mut self) -> Parsed<Name> {
-        if self.is("{") || self.is("[") {
-            return self.unsupported("destructuring is");
-        }
         let Some(name) = self.identifier() else {
             return self.unexpected();
         };
@@ -559,9 +669,14 @@ impl Parser<'_> {
         self.advance()?;
         let mut declarators = Vec::new();
         loop {
-            let name = self.binding()?;
-            if kind == DeclKind::Var && self.facts.declared.insert(name.clone()) {
-                self.facts.vars.push(name.clone());
+            let pattern = self.pattern()?;
+            if kind == DeclKind::Var {
+                let facts = &mut self.facts;
+                pattern.names(&mut |name| {
+                    if facts.declared.insert(name.clone()) {
+                        facts.vars.push(name.clone());
+                    }
+                });
             }
             let value = if self.eat("=")? {
                 Some(self.assignment()?)
@@ -569,10 +684,15 @@ impl Parser<'_> {
                 None
             };
             let each = self.allowed.no_in && matches!(self.word(), Some("in" | "of"));
-            if kind == DeclKind::Const && value.is_none() && !each {
-                return self.fail("a `const` needs a value");
+            if value.is_none() && !each {
+                if kind == DeclKind::Const {
+                    return self.fail("a `const` needs a value");
+                }
+                if !matches!(pattern, Pattern::Name(_)) {
+                    return self.fail("destructuring needs a value");
+                }
             }
-            declarators.push(Declarator { name, value });
+            declarators.push(Declarator { pattern, value });
             if !self.eat(",")? {
                 return Ok((kind, declarators));
             }
@@ -590,24 +710,26 @@ impl Parser<'_> {
         }
         let line = self.current.line;
         self.allowed.no_in = true;
-        let (init, declared, target) = if matches!(self.word(), Some("var" | "let" | "const")) {
+        // With the one thing a `for … of` would give its values to.
+        let (init, declared, only) = if matches!(self.word(), Some("var" | "let" | "const")) {
             let (kind, declarators) = self.declaration()?;
             let only = match &declarators[..] {
-                [one] if one.value.is_none() => Some(Expr::Name(one.name.clone())),
+                [one] if one.value.is_none() => Some(Ok(one.pattern.clone())),
                 _ => None,
             };
             (StmtKind::Declare(kind, declarators), Some(kind), only)
         } else {
             let value = self.expression()?;
-            let target = is_target(&value).then(|| value.clone());
-            (StmtKind::Expr(value), None, target)
+            (StmtKind::Expr(value.clone()), None, Some(Err(value)))
         };
         self.allowed.no_in = false;
 
         let of = self.word() == Some("of");
         if of || self.word() == Some("in") {
-            let Some(target) = target else {
-                return self.fail("this loop needs one thing to assign to");
+            let target = match only {
+                Some(Ok(pattern)) => pattern,
+                Some(Err(written)) => self.pattern_of(written, false)?,
+                None => return self.fail("this loop needs one thing to assign to"),
             };
             self.advance()?;
             let object = if of {
@@ -655,15 +777,15 @@ impl Parser<'_> {
         self.advance()?;
         let block = self.block()?;
         let handler = if self.eat_word("catch")? {
-            let name = if self.eat("(")? {
-                let name = self.binding()?;
+            let parameter = if self.eat("(")? {
+                let parameter = self.pattern()?;
                 self.expect(")")?;
-                Some(name)
+                Some(parameter)
             } else {
                 None
             };
             let body = self.block()?;
-            Some(Catch { name, body })
+            Some(Catch { parameter, body })
         } else {
             None
         };
@@ -722,16 +844,16 @@ impl Parser<'_> {
         let mut rest = None;
         while !self.is(")") {
             if self.eat("...")? {
-                rest = Some(self.binding()?);
+                rest = Some(self.pattern()?);
                 break;
             }
-            let name = self.binding()?;
+            let pattern = self.pattern()?;
             let default = if self.eat("=")? {
                 Some(self.bracketed(Self::assignment)?)
             } else {
                 None
             };
-            parameters.push(Parameter { name, default });
+            parameters.push(Element { pattern, default });
             if !self.eat(",")? {
                 break;
             }
@@ -790,7 +912,7 @@ impl Parser<'_> {
     }
 
     /// An arrow function, from its `=>`.
-    fn arrow(&mut self, parameters: Vec<Parameter>, rest: Option<Name>) -> Parsed<Expr> {
+    fn arrow(&mut self, parameters: Vec<Element>, rest: Option<Pattern>) -> Parsed<Expr> {
         let outside = self.enter_function();
         self.expect("=>")?;
         let body = if self.is("{") {
@@ -849,8 +971,8 @@ impl Parser<'_> {
             self.advance()?;
             let same_line = !self.current.newline_before;
             if same_line && self.is("=>") {
-                let parameter = Parameter {
-                    name,
+                let parameter = Element {
+                    pattern: Pattern::Name(name),
                     default: None,
                 };
                 return self.arrow(vec![parameter], None);
@@ -879,10 +1001,16 @@ impl Parser<'_> {
             return Ok(left);
         };
         if !is_target(&left) {
-            return match left {
-                Expr::Array(_) | Expr::Object(_) => self.unsupported("destructuring is"),
-                _ => self.fail("this cannot be assigned to"),
-            };
+            if !matches!(left, Expr::Array(_) | Expr::Object(_)) || op != AssignOp::Set {
+                return self.fail("this cannot be assigned to");
+            }
+            self.advance()?;
+            let pattern = self.pattern_of(left, false)?;
+            let value = self.assignment()?;
+            return Ok(Expr::Destructure {
+                pattern: Box::new(pattern),
+                value: Box::new(value),
+            });
         }
         self.advance()?;
         let value = self.assignment()?;
@@ -901,7 +1029,7 @@ impl Parser<'_> {
         let mut trailing = false;
         while !self.eat(")")? {
             if self.eat("...")? {
-                let rest = self.binding()?;
+                let rest = self.pattern()?;
                 self.expect(")")?;
                 self.allowed.no_in = no_in;
                 let parameters = self.parameters(items)?;
@@ -930,28 +1058,8 @@ impl Parser<'_> {
     }
 
     /// Reads what was parsed as expressions as the parameters of an arrow.
-    fn parameters(&self, items: Vec<Expr>) -> Parsed<Vec<Parameter>> {
-        let parameter = |item| match item {
-            Expr::Name(name) => Ok(Parameter {
-                name,
-                default: None,
-            }),
-            Expr::Assign {
-                op: AssignOp::Set,
-                target,
-                value,
-            } if matches!(*target, Expr::Name(_)) => {
-                let Expr::Name(name) = *target else {
-                    return self.fail("not a parameter");
-                };
-                Ok(Parameter {
-                    name,
-                    default: Some(*value),
-                })
-            }
-            Expr::Object(_) | Expr::Array(_) => self.unsupported("destructuring is"),
-            _ => self.fail("not a parameter"),
-        };
+    fn parameters(&mut self, items: Vec<Expr>) -> Parsed<Vec<Element>> {
+        let parameter = |item| self.element_of(item, true);
         items.into_iter().map(parameter).collect()
     }
 
@@ -1339,8 +1447,13 @@ impl Parser<'_> {
             self.assignment()?
         } else if self.is("(") {
             Expr::Function(self.function(None)?)
-        } else if self.is("=") {
-            return self.unsupported("destructuring is");
+        } else if let Some(name) = shorthand.clone()
+            && self.is("=")
+        {
+            self.covers.push(self.current.at);
+            self.advance()?;
+            let value = self.assignment()?;
+            return Ok(Property::Default { name, value });
         } else {
             match shorthand {
                 Some(name) => Expr::Name(name),

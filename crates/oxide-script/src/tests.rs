@@ -37,6 +37,7 @@ fn show(e: &Expr) -> String {
             };
             let one = |p: &Property| match p {
                 Property::Spread(value) => format!("...{}", show(value)),
+                Property::Default { name, value } => format!("{name}={}", show(value)),
                 Property::Pair { key, value } => format!("{}:{}", written(key), show(value)),
                 Property::Accessor { key, set, function } => {
                     let kind = if *set { "set" } else { "get" };
@@ -50,12 +51,8 @@ fn show(e: &Expr) -> String {
             )
         }
         Expr::Function(f) => {
-            let parameter = |p: &Parameter| match &p.default {
-                Some(d) => format!("{}={}", p.name, show(d)),
-                None => p.name.to_string(),
-            };
-            let mut list: Vec<String> = f.parameters.iter().map(parameter).collect();
-            list.extend(f.rest.iter().map(|r| format!("...{r}")));
+            let mut list: Vec<String> = f.parameters.iter().map(element).collect();
+            list.extend(f.rest.iter().map(|r| format!("...{}", pattern(r))));
             let kind = if f.arrow { "=>" } else { "function" };
             let name = f.name.as_deref().unwrap_or("");
             format!("({kind}{name} ({}) {})", list.join(" "), block(&f.body))
@@ -112,7 +109,45 @@ fn show(e: &Expr) -> String {
             }
         }
         Expr::OptionalChain(inner) => format!("(chain {})", show(inner)),
+        Expr::Destructure {
+            pattern: into,
+            value,
+        } => format!("(= {} {})", pattern(into), show(value)),
         Expr::Sequence(list) => format!("(, {})", all(list)),
+    }
+}
+
+fn pattern(p: &Pattern) -> String {
+    let rest = |r: &Option<Box<Pattern>>| {
+        r.as_deref()
+            .map_or_else(String::new, |r| format!(" ...{}", pattern(r)))
+    };
+    match p {
+        Pattern::Name(name) => name.to_string(),
+        Pattern::Member(member) => show(member),
+        Pattern::Array { elements, rest: r } => {
+            let one = |e: &Option<Element>| e.as_ref().map_or_else(|| "_".into(), element);
+            let elements: Vec<String> = elements.iter().map(one).collect();
+            format!("[{}{}]", elements.join(" "), rest(r))
+        }
+        Pattern::Object {
+            properties,
+            rest: r,
+        } => {
+            let one = |(key, value): &(Key, Element)| match key {
+                Key::Fixed(key) => format!("{}:{}", String::from_utf16_lossy(key), element(value)),
+                Key::Computed(key) => format!("[{}]:{}", show(key), element(value)),
+            };
+            let properties: Vec<String> = properties.iter().map(one).collect();
+            format!("{{{}{}}}", properties.join(" "), rest(r))
+        }
+    }
+}
+
+fn element(e: &Element) -> String {
+    match &e.default {
+        Some(default) => format!("{}={}", pattern(&e.pattern), show(default)),
+        None => pattern(&e.pattern),
     }
 }
 
@@ -121,7 +156,7 @@ fn statement(s: &Stmt) -> String {
     match &s.kind {
         StmtKind::Expr(e) => show(e),
         StmtKind::Declare(kind, list) => {
-            let one = |d: &Declarator| format!("{}={}", d.name, maybe(&d.value));
+            let one = |d: &Declarator| format!("{}={}", pattern(&d.pattern), maybe(&d.value));
             let list: Vec<String> = list.iter().map(one).collect();
             format!("{kind:?} {}", list.join(" "))
         }
@@ -150,7 +185,7 @@ fn statement(s: &Stmt) -> String {
         } => {
             let word = if *of { "of" } else { "in" };
             let declared = declared.map_or_else(String::new, |k| format!("{k:?} "));
-            let (target, object) = (show(target), show(object));
+            let (target, object) = (pattern(target), show(object));
             format!("for {declared}{target} {word} {object} {}", statement(body))
         }
         StmtKind::While { test, body } => format!("while {} {}", show(test), statement(body)),
@@ -167,8 +202,8 @@ fn statement(s: &Stmt) -> String {
             finalizer,
         } => {
             let mut out = format!("try {}", block(tried));
-            if let Some(Catch { name, body }) = handler {
-                let name = name.as_deref().unwrap_or("_");
+            if let Some(Catch { parameter, body }) = handler {
+                let name = parameter.as_ref().map_or_else(|| "_".into(), pattern);
                 out += &format!(" catch {name} {}", block(body));
             }
             if let Some(body) = finalizer {
@@ -384,12 +419,6 @@ fn semicolons_can_be_left_out() {
 fn what_is_not_read_yet_says_so() {
     for source in [
         "class A {}",
-        "const {a} = b",
-        "let [a] = b",
-        "({a} = b)",
-        "({a}) => 1",
-        "[a, b] = c",
-        "function f({a}) {}",
         "async function f() {}",
         "async x => x",
         "async () => 1",
@@ -407,6 +436,20 @@ fn what_is_not_read_yet_says_so() {
             Err(error) => assert!(error.unsupported, "{source:?}: {error}"),
             Ok(_) => panic!("{source:?} was read"),
         }
+    }
+}
+
+#[test]
+fn patterns_are_read() {
+    for (source, tree) in [
+        ("const {a} = b", "Const {a:a}=b"),
+        ("let [a, , ...c] = b", "Let [a _ ...c]=b"),
+        ("({a, b: c.d = 1} = e)", "(= {a:a b:c.d=1} e)"),
+        ("({a = 1}) => a", "(=> ({a:a=1}) {return a})"),
+        ("[[a] = [1]] = b", "(= [[a]=[1]] b)"),
+        ("for (const [k, v] of m) ;", "for Const [k v] of m ;"),
+    ] {
+        assert_eq!(read(source), tree, "{source}");
     }
 }
 
