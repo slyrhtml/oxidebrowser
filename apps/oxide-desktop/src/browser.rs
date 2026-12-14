@@ -141,6 +141,7 @@ impl Browser {
             url: url.into(),
             from: source,
             form: Some(body),
+            scripts: false,
         });
     }
 

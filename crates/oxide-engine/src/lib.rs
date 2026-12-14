@@ -8,10 +8,11 @@
 mod forms;
 mod images;
 mod render;
+mod script;
 
 use std::{collections::HashMap, sync::Arc};
 
-use oxide_css::{MediaList, Stylesheet, tokenize};
+use oxide_css::Stylesheet;
 use oxide_dom::{Document, forms::FormState};
 use oxide_network::{Client, FetchError, Purpose, Response};
 
@@ -28,6 +29,8 @@ pub use render::{Rendered, Snapshot, Target};
 
 /// Most external stylesheets loaded for one page.
 const MAX_STYLESHEETS: usize = 32;
+/// The largest external script that is run, in bytes.
+const MAX_SCRIPT: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum LoadError {
@@ -47,6 +50,8 @@ pub struct Request {
     pub from: Option<Url>,
     /// Set if the request is a form being sent; the bytes are a POST body.
     pub form: Option<Option<Vec<u8>>>,
+    /// Whether to run the page's scripts.
+    pub scripts: bool,
 }
 
 #[derive(Default)]
@@ -72,6 +77,10 @@ pub struct Page {
     /// What the user has typed and ticked.
     forms: FormState,
     styles: render::StyleCache,
+    /// The sheets that `<link>` elements brought, to put the list together
+    /// again when a script changes the page.
+    linked: HashMap<NodeId, Stylesheet>,
+    scripting: Option<Box<script::Scripting>>,
 }
 
 impl Engine {
@@ -95,6 +104,10 @@ impl Engine {
         };
         let mut page = parse_response(&response)?;
         self.load_stylesheets(&mut page);
+        if request.scripts {
+            let from = page.url.clone();
+            page.run_scripts(&mut |url| self.script(&from, url).map_err(|e| e.to_string()));
+        }
         Ok(page)
     }
 
@@ -127,6 +140,7 @@ impl Engine {
     /// Collects `<style>` and `<link rel=stylesheet>` in document order.
     fn load_stylesheets(&self, page: &mut Page) {
         let mut sheets = Vec::new();
+        let mut linked = HashMap::new();
         let mut external = 0;
         let doc = &page.document;
         for node in doc.descendants(doc.root()) {
@@ -173,15 +187,38 @@ impl Engine {
                 // Its relative addresses are relative to the sheet itself.
                 sheet.resolve_urls(|url| from.join(url).ok().map(String::from));
             }
-            if !media.trim().is_empty() {
-                let condition = Arc::new(MediaList::parse(&tokenize(&media)));
-                for rule in &mut sheet.rules {
-                    rule.media.push(condition.clone());
-                }
+            script::under_media(&mut sheet, &media);
+            if from.is_some() {
+                linked.insert(node, sheet.clone());
             }
             sheets.push(sheet);
         }
         page.sheets = Arc::new(sheets);
+        page.linked = linked;
+    }
+
+    /// The text of an external script of the page at `page`.
+    fn script(&self, page: &Url, url: &Url) -> Result<String, LoadError> {
+        let response = self
+            .client
+            .fetch(url, Purpose::Subresource { from: page })?;
+        if response.status >= 400 {
+            return Err(LoadError::Fetch(FetchError::Network(format!(
+                "status {}",
+                response.status
+            ))));
+        }
+        // A server that labels something else must not have it run.
+        if let Some(kind) = response.content_type.as_deref()
+            && !kind.ends_with("javascript")
+            && !kind.ends_with("ecmascript")
+        {
+            return Err(LoadError::Unsupported(format!("{kind} as a script")));
+        }
+        if response.body.len() > MAX_SCRIPT {
+            return Err(LoadError::Unsupported("a script this large".to_owned()));
+        }
+        Ok(oxide_html::decode(&response.body, response.charset.as_deref()).0)
     }
 
     /// The text of a stylesheet and the address it turned out to have.
@@ -234,26 +271,23 @@ fn parse_response(response: &Response) -> Result<Page, LoadError> {
     Ok(page)
 }
 
+fn title_of(document: &Document) -> Option<String> {
+    let title = document.elements_by_tag("title").next()?;
+    let text = document.text_content(title);
+    let text = text.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
+    (!text.is_empty()).then_some(text)
+}
+
 impl Page {
     /// Builds a page from markup, with no external resources.
     pub fn from_html(url: Url, source: &str) -> Self {
         let document = oxide_html::parse(source);
-        let title = document
-            .elements_by_tag("title")
-            .next()
-            .map(|t| {
-                let text = document.text_content(t);
-                text.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
-            })
-            .filter(|t| !t.is_empty());
+        let title = title_of(&document);
         let base = document
             .elements_by_tag("base")
             .find_map(|b| url.join(document.element(b)?.attr("href")?).ok())
             .unwrap_or_else(|| url.clone());
-        let mut notes = Vec::new();
-        if document.elements_by_tag("script").next().is_some() {
-            notes.push("this page uses JavaScript, which Oxide does not run yet".to_owned());
-        }
+        let notes = script::not_run_note(&document).into_iter().collect();
         let sheets = document
             .elements_by_tag("style")
             .map(|s| Stylesheet::parse(&document.text_content(s)))
@@ -271,6 +305,8 @@ impl Page {
             backgrounds: HashMap::new(),
             forms: FormState::default(),
             styles: Default::default(),
+            linked: HashMap::new(),
+            scripting: None,
         }
     }
 

@@ -37,14 +37,13 @@ pub use gradient::{Direction, Extent, Gradient, GradientShape, Stop};
 pub use grid::{
     Area, AutoRepeat, Breadth, GridLine, GridStyle, MAX_TRACKS, RepeatKind, Template, Track,
 };
-pub use matching::matches;
+pub use matching::{Matcher, matches};
 pub use oxide_css::PseudoElement;
 pub use svg::{LineCap, LineJoin, Paint, SvgStyle};
 pub use transform::{Step, Transform};
 pub use values::{Color, Length, Linear};
 
 use layers::{Layers, UNLAYERED};
-use matching::Matcher;
 use properties::{Context, apply, expand, supports};
 
 static USER_AGENT: LazyLock<Stylesheet> =

@@ -200,6 +200,19 @@ impl FormState {
         }
     }
 
+    /// Replaces the text of a field, as a script does.
+    pub fn set_value(&mut self, node: NodeId, value: &str) {
+        if self.focus == Some(node) {
+            self.caret = value.len();
+        }
+        self.values.insert(node, value.to_owned());
+    }
+
+    /// Ticks or unticks a box, leaving any others alone.
+    pub fn set_checked(&mut self, node: NodeId, checked: bool) {
+        self.checked.insert(node, checked);
+    }
+
     /// Ticks or unticks a checkbox, or picks a radio button.
     pub fn activate_check(&mut self, doc: &Document, node: NodeId) {
         match control_kind(doc, node) {

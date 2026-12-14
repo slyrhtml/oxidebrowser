@@ -2433,6 +2433,7 @@ dependencies = [
  "oxide-layout",
  "oxide-network",
  "oxide-paint",
+ "oxide-script",
  "oxide-style",
  "oxide-svg",
  "thiserror 2.0.21",

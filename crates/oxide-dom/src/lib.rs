@@ -361,6 +361,15 @@ impl Document {
         }
     }
 
+    /// Removes everything in a node.
+    pub fn clear(&mut self, id: NodeId) {
+        let children = std::mem::take(&mut self.nodes[id.index()].children);
+        for &child in &children {
+            self.nodes[child.index()].parent = None;
+        }
+        self.revision += u64::from(!children.is_empty());
+    }
+
     /// Appends to a text node. Returns false for any other node.
     pub fn append_text(&mut self, id: NodeId, text: &str) -> bool {
         let NodeData::Text(existing) = &mut self.nodes[id.index()].data else {

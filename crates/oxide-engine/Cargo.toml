@@ -15,6 +15,7 @@ oxide-html.workspace = true
 oxide-layout.workspace = true
 oxide-network.workspace = true
 oxide-paint.workspace = true
+oxide-script.workspace = true
 oxide-style.workspace = true
 oxide-svg.workspace = true
 thiserror.workspace = true

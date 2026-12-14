@@ -159,7 +159,16 @@ impl Pages {
             }
             let from = source.and_then(|s| Url::parse(&s).ok());
             let form = None;
-            self.start(id, Request { url, from, form });
+            let scripts = false;
+            self.start(
+                id,
+                Request {
+                    url,
+                    from,
+                    form,
+                    scripts,
+                },
+            );
         }
     }
 
@@ -171,7 +180,16 @@ impl Pages {
         let from = source.and_then(|s| Url::parse(s).ok());
         // A form is never posted a second time without being asked.
         let form = None;
-        self.start(tab, Request { url, from, form });
+        let scripts = false;
+        self.start(
+            tab,
+            Request {
+                url,
+                from,
+                form,
+                scripts,
+            },
+        );
     }
 
     /// Sends a form. This loads even if the address is the one shown.
