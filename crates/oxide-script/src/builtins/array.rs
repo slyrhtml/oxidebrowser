@@ -277,6 +277,7 @@ impl Interp {
     fn order(&mut self, a: &Value, b: &Value, by: &Value) -> Eval<Ordering> {
         if matches!(by, Value::Undefined) {
             let (a, b) = (self.to_string(a)?, self.to_string(b)?);
+            self.step(a.len().min(b.len()) as u64 >> 8)?;
             return Ok(a.cmp(&b));
         }
         let result = self.call(by, Value::Undefined, &[a.clone(), b.clone()])?;
@@ -338,6 +339,7 @@ impl Interp {
                 None if includes => Value::Undefined,
                 None => continue,
             };
+            self.weigh(&element)?;
             if strict_equals(&element, wanted) || includes && is_nan(&element) && is_nan(wanted) {
                 return Ok(Some(at));
             }

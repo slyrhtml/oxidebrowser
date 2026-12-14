@@ -294,6 +294,11 @@ impl Interp {
         Ok(())
     }
 
+    /// Counts work where there is no way to stop. The next step does.
+    pub fn spend(&mut self, count: u64) {
+        self.steps_left = self.steps_left.saturating_sub(count);
+    }
+
     /// Counts memory asked for. The check is made at the next step.
     pub fn charge(&mut self, bytes: usize) {
         self.allocated = self.allocated.saturating_add(bytes);

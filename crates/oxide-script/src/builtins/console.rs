@@ -187,6 +187,7 @@ impl Interp {
             out.push_str("[Object]");
             return;
         }
+        self.spend(self.object(id).properties.len() as u64);
         let properties = &self.object(id).properties;
         let mut shown: Vec<_> = properties.iter().filter(|(_, p)| p.enumerable).collect();
         // Indices come first, in their order, as when a script lists them.

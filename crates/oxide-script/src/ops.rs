@@ -168,7 +168,10 @@ impl Interp {
             Value::Null => 0.0,
             Value::Boolean(value) => f64::from(u8::from(*value)),
             Value::Number(value) => *value,
-            Value::String(value) => string_to_number(value),
+            Value::String(units) => {
+                self.weigh(value)?;
+                string_to_number(units)
+            }
             Value::Object(_) => {
                 let primitive = self.to_primitive(value, false)?;
                 self.to_number(&primitive)?
@@ -208,6 +211,15 @@ impl Interp {
             return Err(self.range_error("the string is too long"));
         }
         Ok(())
+    }
+
+    /// Counts the work of reading through a value, which for a long string is
+    /// more than the step that asks for it.
+    pub fn weigh(&mut self, value: &Value) -> Eval<()> {
+        match value {
+            Value::String(units) => self.step(units.len() as u64 >> 8),
+            _ => Ok(()),
+        }
     }
 
     /// A new string value, checked and counted.
@@ -261,6 +273,8 @@ impl Interp {
         use BinaryOp::*;
         use Value::{Boolean, Number};
         use std::cmp::Ordering::{Equal as Same, Greater as More, Less as Fewer};
+        self.weigh(&left)?;
+        self.weigh(&right)?;
         Ok(match op {
             Add => {
                 if let (Number(a), Number(b)) = (&left, &right) {
@@ -343,6 +357,7 @@ impl Interp {
         };
         let mut at = self.object(*value).proto;
         while let Some(proto) = at {
+            self.spend(1);
             if proto == wanted {
                 return Ok(true);
             }

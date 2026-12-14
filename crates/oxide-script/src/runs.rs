@@ -627,6 +627,22 @@ fn runaway_scripts_are_stopped() {
         Limit::Steps,
     );
     stopped("Array.from({ length: 1e6 })", Limit::Steps);
+    // Work that one step asks for is counted, however long it takes.
+    let long = "const a = 'x'.repeat(1e6), b = 'x'.repeat(1e6); for (;;) ";
+    for work in [
+        "a === b",
+        "a < b",
+        "+a",
+        "({})[a]",
+        "[a].indexOf(b)",
+        "`${a}`",
+    ] {
+        stopped(&format!("{long}{work}"), Limit::Steps);
+    }
+    stopped(
+        "let o = {}; for (let i = 0; i < 5000; i++) o = Object.create(o); for (;;) o.missing",
+        Limit::Steps,
+    );
     let mut realm = Realm::with_limits(Limits {
         steps: 100_000_000,
         ..limits

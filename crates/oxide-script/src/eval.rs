@@ -611,6 +611,7 @@ impl Interp {
                 continue;
             };
             let test = self.eval(frame, test)?;
+            self.weigh(&test)?;
             if crate::ops::strict_equals(value, &test) {
                 start = Some(at);
                 break;
@@ -815,8 +816,7 @@ impl Interp {
             }
             self.check_length(units.len())?;
         }
-        self.charge(units.len() * 2);
-        Ok(Value::String(units.into()))
+        self.string_value(units)
     }
 
     fn eval_array(&mut self, frame: &mut Frame, items: &[Option<Item>]) -> Eval<Value> {
@@ -1158,6 +1158,7 @@ impl Interp {
                 let this = bound.this.clone();
                 let mut all = bound.arguments.clone();
                 all.extend_from_slice(arguments);
+                self.spend(all.len() as u64);
                 self.call(&target, this, &all)
             }
             _ => Err(self.type_error("this value is not a function")),
@@ -1192,6 +1193,7 @@ impl Interp {
                 let target = Value::Object(bound.target);
                 let mut all = bound.arguments.clone();
                 all.extend_from_slice(arguments);
+                self.spend(all.len() as u64);
                 self.calls += 1;
                 let made = self.construct(&target, &all);
                 self.calls -= 1;

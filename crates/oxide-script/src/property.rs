@@ -153,6 +153,7 @@ impl Interp {
     pub fn has_property(&mut self, id: ObjectId, key: &[u16]) -> bool {
         let mut at = Some(id);
         while let Some(id) = at {
+            self.spend(1);
             if self.get_own(id, key).is_some() {
                 return true;
             }
@@ -169,6 +170,7 @@ impl Interp {
     fn get_from(&mut self, start: ObjectId, key: &[u16], this: &Value) -> Eval<Value> {
         let mut at = Some(start);
         while let Some(id) = at {
+            self.spend(1);
             if let Some(property) = self.get_own(id, key) {
                 return match property.slot {
                     Slot::Data(value) => Ok(value),
@@ -185,6 +187,8 @@ impl Interp {
 
     /// `base[key]`.
     pub fn get_member(&mut self, base: &Value, key: &Value) -> Eval<Value> {
+        // A long name takes long to look up.
+        self.weigh(key)?;
         let proto = match base {
             Value::Object(id) => {
                 if let Some(at) = element_at(key)
@@ -241,6 +245,7 @@ impl Interp {
         value: Value,
         strict: bool,
     ) -> Eval<()> {
+        self.weigh(key)?;
         match base {
             Value::Object(id) => {
                 if let Some(at) = element_at(key) {
@@ -272,6 +277,7 @@ impl Interp {
     ) -> Eval<()> {
         let mut at = Some(id);
         while let Some(holder) = at {
+            self.spend(1);
             if let Some(property) = self.get_own(holder, &key) {
                 match property.slot {
                     Slot::Accessor { set: Some(set), .. } => {
