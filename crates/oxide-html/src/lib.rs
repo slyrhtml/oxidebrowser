@@ -13,4 +13,4 @@ mod tree;
 
 pub use encoding::decode;
 pub use serialize::serialize;
-pub use tree::{MAX_DEPTH, parse, parse_fragment};
+pub use tree::{MAX_DEPTH, parse, parse_fragment, parse_scripting};

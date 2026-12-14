@@ -276,3 +276,36 @@ fn a_container_that_cannot_be_asked_leaves_queries_false() {
     );
     assert_eq!(words(&page, 800.0), "a . b .");
 }
+
+#[test]
+fn an_immediate_refresh_is_followed() {
+    // Without scripts the redirect in <noscript> applies.
+    let page = load("noscript.html");
+    assert_eq!(page.url, fixture("second.html"));
+}
+
+#[test]
+fn noscript_is_left_out_when_scripts_run() {
+    let page = Engine::new()
+        .load(&Request {
+            url: fixture("noscript.html").into(),
+            from: None,
+            form: None,
+            scripts: true,
+        })
+        .unwrap();
+    assert_eq!(page.url, fixture("noscript.html"));
+    let rendered = page.render(&MediaContext::default(), &mut Fixed);
+    let text: Vec<&str> = rendered
+        .display
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            DisplayItem::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    let text = text.join(" ");
+    assert!(text.contains("Shown to those with scripts"), "{text}");
+    assert!(!text.contains("JavaScript"), "{text}");
+}

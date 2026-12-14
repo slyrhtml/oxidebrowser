@@ -11,6 +11,16 @@ pub const MAX_DEPTH: usize = 256;
 
 /// Parses a whole document. Never fails: errors are recovered from.
 pub fn parse(input: &str) -> Document {
+    build(input, false)
+}
+
+/// Like [`parse`], for a document whose scripts will run: the content of
+/// `<noscript>` is then text, not markup.
+pub fn parse_scripting(input: &str) -> Document {
+    build(input, true)
+}
+
+fn build(input: &str, scripting: bool) -> Document {
     // The standard normalises newlines before tokenizing.
     let normalized;
     let input = if input.contains('\r') {
@@ -22,6 +32,9 @@ pub fn parse(input: &str) -> Document {
 
     let mut builder = Builder::default();
     let mut tokenizer = Tokenizer::new(input);
+    if scripting {
+        tokenizer = tokenizer.with_scripting();
+    }
     while let Some(token) = tokenizer.next_token() {
         builder.token(token);
     }

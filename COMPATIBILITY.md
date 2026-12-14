@@ -112,7 +112,6 @@ resize, `keyup` or `keypress` events.
 - Lists of nodes are arrays of what was there when asked, not live collections.
 - Scripts, images and linked stylesheets that a script adds are not loaded.
   `<style>` elements it adds or changes do apply.
-- `<noscript>` content is shown even when scripts run.
 
 **Limits.** At most 64 scripts and 4 MB of script a page, external ones up to
 2 MB each. Modules come on top of that: up to 512 and 8 MB of them, and none
@@ -311,7 +310,8 @@ Missing:
 
 ## Networking
 
-GET, and POST for forms. Redirects, gzip, 30 second timeout, 10 MiB per resource, 32
+GET, and POST for forms. Redirects (including `<meta http-equiv=refresh>` with
+no delay; a delayed one is ignored), gzip, 30 second timeout, 10 MiB per resource, 32
 stylesheets per page. Web pages cannot link to or load `file:` URLs, and HTTPS
 pages cannot load HTTP stylesheets, scripts or images, or send forms to HTTP. No cookies, caching, HTTP/2, HTTP/3, CORS
 or CSP.

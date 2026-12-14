@@ -23,6 +23,8 @@ pub(crate) struct Tokenizer<'a> {
     pos: usize,
     /// Set after a start tag whose content is not markup.
     raw: Option<(String, bool)>,
+    /// Whether scripts will run, which makes `<noscript>` hold only text.
+    scripting: bool,
 }
 
 /// Elements whose content is text up to the matching end tag. The flag says
@@ -41,7 +43,13 @@ impl<'a> Tokenizer<'a> {
             input,
             pos: 0,
             raw: None,
+            scripting: false,
         }
+    }
+
+    pub(crate) fn with_scripting(mut self) -> Self {
+        self.scripting = true;
+        self
     }
 
     fn rest(&self) -> &'a str {
@@ -180,7 +188,9 @@ impl<'a> Tokenizer<'a> {
         }
         self.pos += 1;
         let (name, attributes, self_closing) = self.tag()?;
-        self.raw = raw_text(&name).map(|decode| (name.clone(), decode));
+        self.raw = raw_text(&name)
+            .or((self.scripting && name == "noscript").then_some(false))
+            .map(|decode| (name.clone(), decode));
         Some(Token::Start {
             name,
             attributes,

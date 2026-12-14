@@ -7,6 +7,7 @@
 
 mod forms;
 mod images;
+mod refresh;
 mod render;
 mod script;
 
@@ -32,6 +33,8 @@ pub use script::{Fetch, resolve_module};
 const MAX_STYLESHEETS: usize = 32;
 /// The largest external script that is run, in bytes.
 const MAX_SCRIPT: usize = 2 * 1024 * 1024;
+/// Most `<meta http-equiv=refresh>` redirects followed for one load.
+const MAX_REFRESHES: usize = 5;
 
 #[derive(Debug, thiserror::Error)]
 pub enum LoadError {
@@ -103,7 +106,8 @@ impl Engine {
             Some(Some(body)) => self.client.post_form(&url, purpose, body)?,
             _ => self.client.fetch(&url, purpose)?,
         };
-        let mut page = parse_response(&response)?;
+        let mut page = parse_response(&response, request.scripts)?;
+        self.follow_refreshes(&mut page, request.scripts);
         self.load_stylesheets(&mut page);
         if request.scripts {
             let from = page.url.clone();
@@ -136,6 +140,31 @@ impl Engine {
             .into_iter()
             .map(|(index, bitmap)| (urls[index].clone(), bitmap))
             .collect()
+    }
+
+    /// Goes where a page asks to be taken at once.
+    fn follow_refreshes(&self, page: &mut Page, scripts: bool) {
+        for _ in 0..MAX_REFRESHES {
+            let Some(next) = refresh::target(&page.document, &page.base) else {
+                break;
+            };
+            if next == page.url {
+                break;
+            }
+            let purpose = Purpose::LinkNavigation { from: &page.url };
+            let followed = self
+                .client
+                .fetch(&next, purpose)
+                .map_err(LoadError::from)
+                .and_then(|response| parse_response(&response, scripts));
+            match followed {
+                Ok(followed) => *page = followed,
+                Err(error) => {
+                    page.notes.push(format!("redirect to {next}: {error}"));
+                    break;
+                }
+            }
+        }
     }
 
     /// Collects `<style>` and `<link rel=stylesheet>` in document order.
@@ -247,7 +276,7 @@ impl Engine {
     }
 }
 
-fn parse_response(response: &Response) -> Result<Page, LoadError> {
+fn parse_response(response: &Response, scripts: bool) -> Result<Page, LoadError> {
     let kind = response.content_type.as_deref().unwrap_or_else(|| {
         let start = response.body.trim_ascii_start();
         if start.starts_with(b"<") {
@@ -263,7 +292,7 @@ fn parse_response(response: &Response) -> Result<Page, LoadError> {
     }
     let (source, encoding) = oxide_html::decode(&response.body, response.charset.as_deref());
     let mut page = if html {
-        Page::from_html(response.url.clone(), &source)
+        Page::from_parsed(response.url.clone(), parse_html(&source, scripts))
     } else {
         // Plain text is shown as written.
         let escaped = source.replace('&', "&amp;").replace('<', "&lt;");
@@ -272,6 +301,19 @@ fn parse_response(response: &Response) -> Result<Page, LoadError> {
     page.status = response.status;
     page.encoding = encoding;
     Ok(page)
+}
+
+fn parse_html(source: &str, scripts: bool) -> Document {
+    if !scripts {
+        return oxide_html::parse(source);
+    }
+    let mut document = oxide_html::parse_scripting(source);
+    // What is left in `<noscript>` is markup as text, which is never shown.
+    let unused: Vec<_> = document.elements_by_tag("noscript").collect();
+    for node in unused {
+        document.clear(node);
+    }
+    document
 }
 
 fn title_of(document: &Document) -> Option<String> {
@@ -284,7 +326,10 @@ fn title_of(document: &Document) -> Option<String> {
 impl Page {
     /// Builds a page from markup, with no external resources.
     pub fn from_html(url: Url, source: &str) -> Self {
-        let document = oxide_html::parse(source);
+        Self::from_parsed(url, oxide_html::parse(source))
+    }
+
+    fn from_parsed(url: Url, document: Document) -> Self {
         let title = title_of(&document);
         let base = document
             .elements_by_tag("base")
