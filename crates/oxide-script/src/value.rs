@@ -266,6 +266,17 @@ pub(crate) enum Kind {
     Boxed(Value),
     RegExp,
     Promise(Box<PromiseData>),
+    /// What `import * as` gives: a module's exports, in the order of their
+    /// names.
+    Namespace(Vec<(Text, Member)>),
+}
+
+/// One property of a module's namespace.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Member {
+    /// A variable of the module, read when asked for.
+    Binding(ScopeId, u32),
+    Value(ObjectId),
 }
 
 #[derive(Debug)]
@@ -305,6 +316,8 @@ pub(crate) enum Access {
     /// A function's own name inside it: assigning does nothing outside strict
     /// code.
     OwnName,
+    /// An imported name: a variable of another module, seen from here.
+    Import { scope: ScopeId, at: u32 },
 }
 
 #[derive(Debug)]

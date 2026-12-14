@@ -184,6 +184,7 @@ fn methods(interp: &mut Interp, prototype: ObjectId) {
                 Kind::Arguments => "Arguments",
                 Kind::Error => "Error",
                 Kind::RegExp => "RegExp",
+                Kind::Namespace(_) => "Module",
                 Kind::Boxed(Value::Boolean(_)) => "Boolean",
                 Kind::Boxed(Value::Number(_)) => "Number",
                 Kind::Boxed(Value::String(_)) => "String",
@@ -315,6 +316,9 @@ fn define_property(interp: &mut Interp, id: ObjectId, key: Text, description: &V
         field("configurable")?,
     ];
     let [writable, enumerable, configurable] = flags.map(|f| f.map(|v| crate::ops::truth(&v)));
+    if matches!(interp.object(id).kind, Kind::Namespace(_)) {
+        return Err(interp.type_error("a module's namespace cannot be changed"));
+    }
     let known = interp.get_own(id, &key);
     if known.is_none() && !interp.object(id).extensible {
         return Err(interp.type_error("the object cannot take new properties"));

@@ -258,7 +258,9 @@ fn expr_awaits(running: &mut Running, expr: &Expr) -> bool {
         | Expr::Function(_)
         | Expr::Class(_)
         | Expr::SuperCall(_)
-        | Expr::SuperMember(_) => false,
+        | Expr::SuperMember(_)
+        | Expr::ImportMeta => false,
+        Expr::Import(specifier) => expr_awaits(running, specifier),
         Expr::Template { values, .. } => values.iter().any(|e| expr_awaits(running, e)),
         Expr::Array(items) => items
             .iter()
@@ -310,9 +312,10 @@ fn stmt_awaits(running: &mut Running, statement: &Stmt) -> bool {
         return known;
     }
     let found = match &statement.kind {
-        StmtKind::Expr(expr) | StmtKind::Throw(expr) | StmtKind::Return(Some(expr)) => {
-            expr_awaits(running, expr)
-        }
+        StmtKind::Expr(expr)
+        | StmtKind::Throw(expr)
+        | StmtKind::Return(Some(expr))
+        | StmtKind::ExportDefault(expr) => expr_awaits(running, expr),
         StmtKind::Declare(_, list) => list
             .iter()
             .filter_map(|d| d.value.as_ref())
@@ -916,6 +919,10 @@ fn eval<'a>(running: &'a mut Running, frame: &'a mut Frame, expr: &'a Expr) -> L
                     last = eval(running, frame, expr).await?;
                 }
                 last
+            }
+            Expr::Import(specifier) => {
+                let specifier = eval(running, frame, specifier).await?;
+                running.interp.import_call(frame.scope, &specifier)?
             }
             // None of these can wait.
             _ => running.interp.eval(frame, expr)?,

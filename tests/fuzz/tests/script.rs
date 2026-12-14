@@ -1,7 +1,7 @@
 //! Damaged and nonsense scripts must be refused, not panic.
 
 use oxide_fuzz::{Random, run};
-use oxide_script::{Limits, Realm};
+use oxide_script::{Limits, Modules, Realm};
 
 const WORDS: &[&str] = &[
     "function",
@@ -34,6 +34,14 @@ const WORDS: &[&str] = &[
     "await ",
     "class ",
     "get ",
+    "import ",
+    "export ",
+    "default ",
+    "from ",
+    "as ",
+    "'./a'",
+    "import(",
+    "import.meta",
     "a",
     "b",
     "1",
@@ -404,5 +412,49 @@ fn damaged_programs_end_without_panicking() {
         source.extend_from_slice(b"function E() {} f(1, 2, 3, 4); f.call({}, f)");
         random.mutate(&mut source, WORDS);
         let _ = realm().run(&String::from_utf8_lossy(&source));
+    });
+}
+
+const MODULES: [&str; 3] = [
+    "import d, { x, y as z } from './b'; import * as all from './c'; export * from './c';
+     export default class { m() { return [d, x, z, all, import.meta.url] } }
+     export let own = 1; own += z; import('./c').then(n => n.x++); d(all)",
+    "export default function f(o) { return o && Object.keys(o) } export let x = 1, y = 2;
+     import a from './a'; export * as back from './a'; export { own, default as again } from './a'",
+    "export * from './b'; export var x = 3; export { y as default } from './b';
+     import * as me from './c'; try { me.x = 1 } catch { } Object.keys(me).join()",
+];
+
+/// Three modules, of which `./a`, `./b` and `./c` are the names.
+struct Graph([String; 3]);
+
+impl Modules for Graph {
+    fn resolve(&mut self, _: &str, specifier: &str) -> Result<String, String> {
+        Ok(specifier.to_owned())
+    }
+
+    fn load(&mut self, address: &str) -> Result<String, String> {
+        let at = ["./a", "./b", "./c"].iter().position(|&n| n == address);
+        at.map(|at| self.0[at].clone())
+            .ok_or_else(|| "not found".to_owned())
+    }
+}
+
+#[test]
+fn damaged_modules_end_without_panicking() {
+    let mut whole = Graph(MODULES.map(str::to_owned));
+    assert_eq!(realm().import("./a", &mut whole), Ok(()));
+    run("damaged modules", 200, |random: &mut Random| {
+        let mut graph = Graph(MODULES.map(str::to_owned));
+        for _ in 0..=random.below(2) {
+            let at = random.below(3);
+            let mut source = graph.0[at].clone().into_bytes();
+            random.mutate(&mut source, WORDS);
+            graph.0[at] = String::from_utf8_lossy(&source).into_owned();
+        }
+        let mut realm = realm();
+        for name in ["./a", "./c", "./b"] {
+            let _ = realm.import(name, &mut graph);
+        }
     });
 }

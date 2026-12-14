@@ -1,5 +1,7 @@
 //! Reading, writing and listing the properties of objects.
 
+use crate::realm::Thrown;
+use crate::value::Member;
 use crate::{
     eval::{Abort, Eval},
     realm::Interp,
@@ -50,6 +52,14 @@ impl Interp {
     pub fn get_own(&mut self, id: ObjectId, key: &[u16]) -> Option<Property> {
         let object = self.object(id);
         match &object.kind {
+            Kind::Namespace(members) => {
+                let at = members.binary_search_by(|(name, _)| name[..].cmp(key));
+                let value = self.member_value(members[at.ok()?].1);
+                return Some(Property {
+                    configurable: false,
+                    ..Property::plain(value.unwrap_or(Value::Undefined))
+                });
+            }
             Kind::Array(elements) => {
                 if is(key, "length") {
                     let length = Value::Number(elements.len() as f64);
@@ -84,6 +94,24 @@ impl Interp {
             return Some(property.clone());
         }
         self.built_in_property(id, key)
+    }
+
+    /// What a namespace has for one of its names. `None` if the module has not
+    /// yet declared it.
+    pub(crate) fn member_value(&self, member: Member) -> Option<Value> {
+        match member {
+            Member::Binding(scope, at) => self.scope(scope).bindings[at as usize].value.clone(),
+            Member::Value(id) => Some(Value::Object(id)),
+        }
+    }
+
+    /// Whether `key` names an export that cannot be read yet.
+    fn too_early_to_read(&self, id: ObjectId, key: &[u16]) -> bool {
+        let Kind::Namespace(members) = &self.object(id).kind else {
+            return false;
+        };
+        let at = members.binary_search_by(|(name, _)| name[..].cmp(key));
+        at.is_ok_and(|at| self.member_value(members[at].1).is_none())
     }
 
     /// `name`, `length` and `prototype` of functions, made when asked for.
@@ -176,6 +204,11 @@ impl Interp {
         while let Some(id) = at {
             self.spend(1);
             if let Some(property) = self.get_own(id, key) {
+                if self.too_early_to_read(id, key) {
+                    let name = crate::value::lossy(key);
+                    let message = format!("`{name}` cannot be used before its declaration");
+                    return Err(self.error(Thrown::Reference, message));
+                }
                 return match property.slot {
                     Slot::Data(value) => Ok(value),
                     Slot::Accessor { get: Some(get), .. } => {
@@ -315,6 +348,9 @@ impl Interp {
     ) -> Eval<()> {
         let object = self.object(id);
         let extensible = object.extensible;
+        if matches!(object.kind, Kind::Namespace(_)) {
+            return self.refuse(&key, strict);
+        }
         if let Kind::Array(elements) = &object.kind {
             let length = elements.len();
             if is(&key, "length") {
@@ -389,6 +425,10 @@ impl Interp {
     /// Removes a property. `false` if it may not be.
     pub fn delete(&mut self, id: ObjectId, key: &[u16]) -> bool {
         let object = self.object_mut(id);
+        if let Kind::Namespace(members) = &object.kind {
+            let at = members.binary_search_by(|(name, _)| name[..].cmp(key));
+            return at.is_err();
+        }
         if let Kind::Array(elements) = &mut object.kind {
             if is(key, "length") {
                 return false;
@@ -425,6 +465,9 @@ impl Interp {
             Kind::Boxed(Value::String(units)) => (0..units.len()).collect(),
             _ => Vec::new(),
         };
+        if let Kind::Namespace(members) = &object.kind {
+            names.extend(members.iter().map(|(name, _)| name.clone()));
+        }
         for (key, property) in object.properties.iter() {
             if enumerable_only && !property.enumerable {
                 continue;

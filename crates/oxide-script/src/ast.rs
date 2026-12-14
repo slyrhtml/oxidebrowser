@@ -17,6 +17,47 @@ pub struct Program {
     pub strict: bool,
 }
 
+/// A module: its statements, and what it takes from and gives to others.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Module {
+    pub body: Program,
+    /// What it imports from, as written: each once, in the order first named.
+    pub requests: Vec<Name>,
+    pub imports: Vec<Import>,
+    pub exports: Vec<Export>,
+}
+
+/// A name a module takes from another.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Import {
+    /// Which of the requests it is taken from.
+    pub from: usize,
+    /// What it is called there, or `None` for `* as local`: all of it.
+    pub name: Option<Name>,
+    /// What it is called here.
+    pub local: Name,
+    pub line: u32,
+}
+
+/// A name, or names, that a module gives to those that import it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Export {
+    /// One of the module's own, under the name `name`. `export default value`
+    /// gives the value a name no script can write.
+    Local { name: Name, local: Name },
+    /// `export { import as name } from "…"`
+    Indirect {
+        name: Name,
+        from: usize,
+        import: Name,
+        line: u32,
+    },
+    /// `export * as name from "…"`
+    Namespace { name: Name, from: usize },
+    /// `export * from "…"`
+    Star { from: usize },
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stmt {
     pub kind: StmtKind,
@@ -96,6 +137,8 @@ pub enum StmtKind {
     Function(Arc<Function>),
     /// A class declaration; the class has a name.
     Class(Arc<Class>),
+    /// `export default value;`, which keeps the value for those who import it.
+    ExportDefault(Expr),
     Return(Option<Expr>),
     If {
         test: Expr,
@@ -392,6 +435,10 @@ pub enum Expr {
     },
     /// `await value`, in an `async` function.
     Await(Box<Expr>),
+    /// `import(address)`
+    Import(Box<Expr>),
+    /// `import.meta`, in a module.
+    ImportMeta,
     /// The comma operator.
     Sequence(Vec<Expr>),
 }

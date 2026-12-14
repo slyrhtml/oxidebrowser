@@ -96,6 +96,30 @@ enum Infix {
     Logical(LogicalOp),
 }
 
+/// What a module says it takes and gives, as it is gathered.
+#[derive(Debug, Default)]
+struct Links {
+    requests: Vec<Name>,
+    imports: Vec<Import>,
+    exports: Vec<Export>,
+}
+
+impl Links {
+    /// The place of an address among those asked for.
+    fn request(&mut self, address: Name) -> usize {
+        match self.requests.iter().position(|known| *known == address) {
+            Some(at) => at,
+            None => {
+                self.requests.push(address);
+                self.requests.len() - 1
+            }
+        }
+    }
+}
+
+/// What the value of `export default` is bound to. No script can write it.
+pub(crate) const DEFAULT: &str = "%default";
+
 /// What a `(` at the start of an expression turned out to open.
 enum Opened {
     Arrow(Expr),
@@ -104,11 +128,22 @@ enum Opened {
 
 /// Reads a whole script.
 pub fn parse(source: &str) -> Result<Program, SyntaxError> {
+    on_parser_thread(|| program(source))
+}
+
+/// Reads a whole module.
+pub fn parse_module(source: &str) -> Result<Module, SyntaxError> {
+    on_parser_thread(|| module(source))
+}
+
+fn on_parser_thread<T: Send>(
+    read: impl FnOnce() -> Result<T, SyntaxError> + Send,
+) -> Result<T, SyntaxError> {
     std::thread::scope(|scope| {
         let thread = std::thread::Builder::new()
             .name("script parser".to_owned())
             .stack_size(STACK);
-        match thread.spawn_scoped(scope, || program(source)) {
+        match thread.spawn_scoped(scope, read) {
             Ok(parsing) => parsing
                 .join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
@@ -122,10 +157,10 @@ pub fn parse(source: &str) -> Result<Program, SyntaxError> {
     })
 }
 
-fn program(source: &str) -> Result<Program, SyntaxError> {
+fn start(source: &str) -> Result<Parser<'_>, SyntaxError> {
     let mut lexer = Lexer::new(source);
     let current = lexer.next()?;
-    let mut parser = Parser {
+    Ok(Parser {
         lexer,
         current,
         allowed: Allowed::default(),
@@ -137,23 +172,105 @@ fn program(source: &str) -> Result<Program, SyntaxError> {
         covers: Vec::new(),
         method: None,
         awaited: 0,
-    };
+        links: None,
+    })
+}
+
+fn program(source: &str) -> Result<Program, SyntaxError> {
+    let mut parser = start(source)?;
     let mut body = Vec::new();
     let mut prologue = true;
     while parser.current.token != Token::End {
         body.push(parser.statement()?);
         parser.directive(&body, &mut prologue);
     }
-    if let Some(&at) = parser.covers.first() {
-        let message = "`=` in an object is only for destructuring";
-        return Err(parser.lexer.error(at, message, false));
+    parser.finish(body)
+}
+
+fn module(source: &str) -> Result<Module, SyntaxError> {
+    let mut parser = start(source)?;
+    parser.links = Some(Links::default());
+    // Everything in a module is strict.
+    parser.facts.strict = true;
+    let mut body = Vec::new();
+    while parser.current.token != Token::End {
+        match parser.word() {
+            Some("import") if !parser.import_is_an_expression()? => parser.import()?,
+            Some("export") => body.extend(parser.export()?),
+            _ => body.push(parser.statement()?),
+        }
     }
-    let facts = parser.facts;
-    Ok(Program {
+    let links = parser.links.take().unwrap_or_default();
+    let body = parser.finish(body)?;
+    check_links(source, &body, &links)?;
+    Ok(Module {
         body,
-        vars: facts.vars,
-        strict: facts.strict,
+        requests: links.requests,
+        imports: links.imports,
+        exports: links.exports,
     })
+}
+
+/// What can only be told once the whole module has been read: that no name is
+/// declared or exported twice, and that what is exported is there.
+fn check_links(source: &str, body: &Program, links: &Links) -> Result<(), SyntaxError> {
+    let fail = |line: u32, message: String| {
+        Err(SyntaxError {
+            message,
+            line,
+            column: 1,
+            unsupported: false,
+        })
+    };
+    let end = u32::try_from(source.lines().count()).unwrap_or(u32::MAX);
+    let mut declared: HashSet<Name> = HashSet::new();
+    let twice = |name: &Name, line| fail(line, format!("`{name}` has already been declared"));
+    for import in &links.imports {
+        if !declared.insert(import.local.clone()) {
+            return twice(&import.local, import.line);
+        }
+    }
+    for statement in &body.body {
+        let mut names = Vec::new();
+        match &statement.kind {
+            StmtKind::Declare(DeclKind::Let | DeclKind::Const, list) => {
+                for declarator in list {
+                    declarator
+                        .pattern
+                        .names(&mut |name| names.push(name.clone()));
+                }
+            }
+            StmtKind::Function(function) => names.extend(function.name.clone()),
+            StmtKind::Class(class) => names.extend(class.name.clone()),
+            StmtKind::ExportDefault(_) => names.push(DEFAULT.into()),
+            _ => {}
+        }
+        for name in names {
+            if body.vars.contains(&name) || !declared.insert(name.clone()) {
+                return twice(&name, statement.line);
+            }
+        }
+    }
+    if let Some(name) = body.vars.iter().find(|name| declared.contains(*name)) {
+        return twice(name, end);
+    }
+    let mut exported = HashSet::new();
+    for export in &links.exports {
+        let name = match export {
+            Export::Local { name, local } => {
+                if !declared.contains(local) && !body.vars.contains(local) {
+                    return fail(end, format!("there is no `{local}` to export"));
+                }
+                name
+            }
+            Export::Indirect { name, .. } | Export::Namespace { name, .. } => name,
+            Export::Star { .. } => continue,
+        };
+        if !exported.insert(name) {
+            return fail(end, format!("`{name}` is exported twice"));
+        }
+    }
+    Ok(())
 }
 
 struct Parser<'a> {
@@ -177,6 +294,8 @@ struct Parser<'a> {
     /// How many `await`s have been read, to tell whether one was in a part
     /// that cannot hold them.
     awaited: u32,
+    /// In a module: what it takes and gives.
+    links: Option<Links>,
 }
 
 fn text(name: &str) -> Text {
@@ -300,6 +419,258 @@ fn infix(token: &Token) -> Option<(Infix, u8)> {
 }
 
 impl Parser<'_> {
+    /// The script or module whose statements have all been read.
+    fn finish(self, body: Vec<Stmt>) -> Parsed<Program> {
+        if let Some(&at) = self.covers.first() {
+            let message = "`=` in an object is only for destructuring";
+            return Err(self.lexer.error(at, message, false));
+        }
+        Ok(Program {
+            body,
+            vars: self.facts.vars,
+            strict: self.facts.strict,
+        })
+    }
+
+    /// Whether this `import` is `import(…)` or `import.meta`.
+    fn import_is_an_expression(&self) -> Parsed<bool> {
+        let next = self.lexer.clone().next()?;
+        Ok(matches!(next.token, Token::Punct("(" | ".")))
+    }
+
+    fn expect_word(&mut self, word: &str) -> Parsed<()> {
+        if self.eat_word(word)? {
+            Ok(())
+        } else {
+            self.fail(format!("expected `{word}`"))
+        }
+    }
+
+    /// A name another module knows something by, which may be any word or a
+    /// string.
+    fn module_name(&mut self) -> Parsed<Name> {
+        let name = match &self.current.token {
+            Token::Name(word) => word.clone(),
+            Token::String(units) => match String::from_utf16(units) {
+                Ok(name) => name.into(),
+                Err(_) => return self.fail("a name of half a character"),
+            },
+            _ => return self.unexpected(),
+        };
+        self.advance()?;
+        Ok(name)
+    }
+
+    /// The address after `from`, and the `;` that ends the statement.
+    fn module_address(&mut self) -> Parsed<usize> {
+        let Token::String(_) = self.current.token else {
+            return self.fail("expected the address of a module, in quotes");
+        };
+        let address = self.module_name()?;
+        if self.word() == Some("with") && !self.current.newline_before {
+            return self.unsupported("import attributes are");
+        }
+        self.semicolon()?;
+        let links = self.links.get_or_insert_default();
+        Ok(links.request(address))
+    }
+
+    /// An `import` declaration.
+    fn import(&mut self) -> Parsed<()> {
+        let line = self.current.line;
+        self.advance()?;
+        // `import "address";` takes nothing.
+        if matches!(self.current.token, Token::String(_)) {
+            return self.module_address().map(drop);
+        }
+        let mut taken: Vec<(Option<Name>, Name)> = Vec::new();
+        let mut more = true;
+        if self.identifier().is_some() {
+            taken.push((Some("default".into()), self.binding()?));
+            more = self.eat(",")?;
+        }
+        if more {
+            if self.eat("*")? {
+                self.expect_word("as")?;
+                taken.push((None, self.binding()?));
+            } else {
+                self.expect("{")?;
+                while !self.eat("}")? {
+                    let written = self.identifier();
+                    let name = self.module_name()?;
+                    let local = if self.eat_word("as")? {
+                        self.binding()?
+                    } else if let Some(local) = written {
+                        local
+                    } else {
+                        return self.fail("expected `as`");
+                    };
+                    taken.push((Some(name), local));
+                    if !self.eat(",")? {
+                        self.expect("}")?;
+                        break;
+                    }
+                }
+            }
+        }
+        self.expect_word("from")?;
+        let from = self.module_address()?;
+        let links = self.links.get_or_insert_default();
+        links
+            .imports
+            .extend(taken.into_iter().map(|(name, local)| Import {
+                from,
+                name,
+                local,
+                line,
+            }));
+        Ok(())
+    }
+
+    /// An `export` declaration, and the statement in it if there is one.
+    fn export(&mut self) -> Parsed<Option<Stmt>> {
+        let line = self.current.line;
+        self.advance()?;
+        if self.eat("*")? {
+            let name = if self.eat_word("as")? {
+                Some(self.module_name()?)
+            } else {
+                None
+            };
+            self.expect_word("from")?;
+            let from = self.module_address()?;
+            let export = match name {
+                Some(name) => Export::Namespace { name, from },
+                None => Export::Star { from },
+            };
+            self.links.get_or_insert_default().exports.push(export);
+            return Ok(None);
+        }
+        if self.eat("{")? {
+            self.export_list(line)?;
+            return Ok(None);
+        }
+        if self.eat_word("default")? {
+            return Ok(Some(self.export_default(line)?));
+        }
+        let declares = matches!(
+            self.word(),
+            Some("var" | "let" | "const" | "function" | "class")
+        ) || self.word() == Some("async") && self.before_function()?;
+        if !declares {
+            return self.unexpected();
+        }
+        let statement = self.statement()?;
+        let mut names = Vec::new();
+        match &statement.kind {
+            StmtKind::Declare(_, list) => {
+                for declarator in list {
+                    declarator
+                        .pattern
+                        .names(&mut |name| names.push(name.clone()));
+                }
+            }
+            StmtKind::Function(function) => names.extend(function.name.clone()),
+            StmtKind::Class(class) => names.extend(class.name.clone()),
+            _ => {}
+        }
+        let links = self.links.get_or_insert_default();
+        links
+            .exports
+            .extend(names.into_iter().map(|name| Export::Local {
+                local: name.clone(),
+                name,
+            }));
+        Ok(Some(statement))
+    }
+
+    /// `export { a, b as c }`, from after the `{`, perhaps `from` elsewhere.
+    fn export_list(&mut self, line: u32) -> Parsed<()> {
+        // What is here, under what name, and whether it could name a variable.
+        let mut listed = Vec::new();
+        while !self.eat("}")? {
+            let usable = self.identifier().is_some();
+            let local = self.module_name()?;
+            let name = if self.eat_word("as")? {
+                self.module_name()?
+            } else {
+                local.clone()
+            };
+            listed.push((local, name, usable));
+            if !self.eat(",")? {
+                self.expect("}")?;
+                break;
+            }
+        }
+        let from = if self.eat_word("from")? {
+            Some(self.module_address()?)
+        } else {
+            self.semicolon()?;
+            None
+        };
+        for (local, name, usable) in listed {
+            let export = match from {
+                Some(from) => Export::Indirect {
+                    name,
+                    from,
+                    import: local,
+                    line,
+                },
+                None if usable => Export::Local { name, local },
+                None => return self.fail(format!("`{local}` cannot be exported from here")),
+            };
+            self.links.get_or_insert_default().exports.push(export);
+        }
+        Ok(())
+    }
+
+    /// What follows `export default`.
+    fn export_default(&mut self, line: u32) -> Parsed<Stmt> {
+        let is_async = self.word() == Some("async") && self.before_function()?;
+        let (kind, local): (StmtKind, Name) = if is_async || self.word() == Some("function") {
+            // Declared like any other function, with a name of its own or not.
+            if is_async {
+                self.advance()?;
+            }
+            self.advance()?;
+            if self.is("*") {
+                return self.unsupported("generators are");
+            }
+            let name = match self.identifier() {
+                Some(name) => {
+                    self.advance()?;
+                    name
+                }
+                None => DEFAULT.into(),
+            };
+            let function = self.function(Some(name.clone()), is_async)?;
+            (StmtKind::Function(function), name)
+        } else if self.eat_word("class")? {
+            let name = self.identifier().filter(|name| &**name != "extends");
+            match name {
+                Some(name) => {
+                    self.advance()?;
+                    let class = self.class(Some(name.clone()))?;
+                    (StmtKind::Class(class), name)
+                }
+                None => {
+                    let class = Expr::Class(self.class(None)?);
+                    (StmtKind::ExportDefault(class), DEFAULT.into())
+                }
+            }
+        } else {
+            let value = self.assignment()?;
+            self.semicolon()?;
+            (StmtKind::ExportDefault(value), DEFAULT.into())
+        };
+        let links = self.links.get_or_insert_default();
+        links.exports.push(Export::Local {
+            name: "default".into(),
+            local,
+        });
+        Ok(Stmt { kind, line })
+    }
+
     fn advance(&mut self) -> Parsed<()> {
         if matches!(&self.current.token, Token::Name(word) if &**word == "arguments") {
             self.facts.arguments = true;
@@ -647,7 +1018,10 @@ impl Parser<'_> {
                 let name = self.binding()?;
                 Ok(StmtKind::Class(self.class(Some(name))?))
             }
-            Some("import" | "export") => self.unsupported("modules are"),
+            Some("export") => self.fail("`export` is only for the top level of a module"),
+            Some("import") if !self.import_is_an_expression()? => {
+                self.fail("`import` is only for the top level of a module")
+            }
             Some("with") => self.unsupported("`with` is"),
             _ => {
                 let value = self.expression()?;
@@ -1591,6 +1965,9 @@ impl Parser<'_> {
             } else {
                 parser.primary()?
             };
+            if matches!(callee, Expr::Import(_)) {
+                return parser.fail("`new` cannot be used on `import()`");
+            }
             // Members belong to what is made; a `(` is its arguments.
             let callee = parser.suffixes(callee, false)?;
             let arguments = if parser.is("(") {
@@ -1656,7 +2033,7 @@ impl Parser<'_> {
                 "function" => return self.function_expression(false),
                 "class" => return self.class_expression(),
                 "super" => return self.super_expression(),
-                "import" => return self.unsupported("modules are"),
+                "import" => return self.import_expression(),
                 word if RESERVED.contains(&word) => return self.unexpected(),
                 _ => Expr::Name(word.clone()),
             },
@@ -1664,6 +2041,28 @@ impl Parser<'_> {
         };
         self.advance()?;
         Ok(value)
+    }
+
+    /// `import(address)` or `import.meta`.
+    fn import_expression(&mut self) -> Parsed<Expr> {
+        self.advance()?;
+        if self.eat(".")? {
+            if self.word() != Some("meta") {
+                return self.unexpected();
+            }
+            if self.links.is_none() {
+                return self.fail("`import.meta` is only for modules");
+            }
+            self.advance()?;
+            return Ok(Expr::ImportMeta);
+        }
+        self.expect("(")?;
+        let address = self.bracketed(Self::assignment)?;
+        if self.eat(",")? && !self.is(")") {
+            return self.unsupported("options of `import()` are");
+        }
+        self.expect(")")?;
+        Ok(Expr::Import(Box::new(address)))
     }
 
     fn function_expression(&mut self, is_async: bool) -> Parsed<Expr> {

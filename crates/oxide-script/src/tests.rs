@@ -64,6 +64,8 @@ fn show(e: &Expr) -> String {
         }
         Expr::Unary { op, value } => format!("({op:?} {})", show(value)),
         Expr::Await(value) => format!("(await {})", show(value)),
+        Expr::Import(address) => format!("(import {})", show(address)),
+        Expr::ImportMeta => "import.meta".to_owned(),
         Expr::Update {
             increment,
             prefix,
@@ -199,6 +201,7 @@ fn statement(s: &Stmt) -> String {
         StmtKind::Function(f) => show(&Expr::Function(f.clone())),
         StmtKind::Class(c) => class(c),
         StmtKind::Return(value) => format!("return {}", maybe(value)),
+        StmtKind::ExportDefault(value) => format!("export default {}", show(value)),
         StmtKind::If { test, then, other } => {
             let other = other.as_deref().map_or_else(|| "_".into(), statement);
             format!("if {} {} else {other}", show(test), statement(then))
@@ -465,8 +468,7 @@ fn what_is_not_read_yet_says_so() {
         "async () => { class A extends (await B) {} }",
         "async () => { class A { [await k]() {} } }",
         "function* g() {}",
-        "import x from 'y'",
-        "export default 1",
+        "import(a, { with: {} })",
         "with (a) b",
         "tag`x`",
         "1n",

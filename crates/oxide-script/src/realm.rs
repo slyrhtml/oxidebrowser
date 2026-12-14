@@ -13,6 +13,7 @@ use crate::{
     builtins::{self, JOB_BYTES, Job, Reaction, State},
     eval::{Abort, Eval},
     host::{Host, HostValue},
+    modules::{Record, Wanted},
     value::{Kind, Object, ObjectId, Scope, ScopeId, Slot, Value, lossy, text},
 };
 
@@ -94,7 +95,7 @@ impl std::error::Error for ScriptError {}
 /// Globals that scripts run against, one after another, as the scripts of a
 /// page do.
 pub struct Realm {
-    interp: Interp,
+    pub(crate) interp: Interp,
 }
 
 impl Default for Realm {
@@ -162,7 +163,7 @@ impl Realm {
         self.interp.limits.steps = steps;
     }
 
-    fn on_script_thread<T: Send>(
+    pub(crate) fn on_script_thread<T: Send>(
         &mut self,
         work: impl FnOnce(&mut Interp) -> Eval<T> + Send,
     ) -> Result<T, ScriptError> {
@@ -251,6 +252,15 @@ pub(crate) struct Interp {
     pub jobs: VecDeque<Job>,
     /// Promises rejected before anything asked how they turned out.
     pub unhandled: Vec<ObjectId>,
+    pub modules: Vec<Record>,
+    /// Which module each address stands for.
+    pub registry: HashMap<Name, usize>,
+    /// The `import()`s waiting for their modules to be fetched.
+    pub imports: Vec<Wanted>,
+    /// How much module source has been read, in bytes.
+    pub module_bytes: usize,
+    /// The address of the last module that did not run to its end.
+    pub failed_in: Option<Name>,
 }
 
 /// The root scope, where top-level `let` and `const` live.
@@ -301,6 +311,11 @@ impl Interp {
             entries: None,
             jobs: VecDeque::new(),
             unhandled: Vec::new(),
+            modules: Vec::new(),
+            registry: HashMap::new(),
+            imports: Vec::new(),
+            module_bytes: 0,
+            failed_in: None,
         }
     }
 
@@ -337,6 +352,7 @@ impl Interp {
         if matches!(done, Err(Abort::Stop(..))) {
             self.jobs.clear();
             self.unhandled.clear();
+            self.imports.clear();
         }
         match done {
             Ok(value) => Ok(value),

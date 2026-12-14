@@ -197,6 +197,28 @@ impl Interp {
                 items.end();
             }
             Kind::Plain | Kind::Arguments => self.show_properties(out, id, inside, deep),
+            Kind::Namespace(members) => {
+                if deep {
+                    out.push_str("[Module]");
+                    return;
+                }
+                let shown: Vec<_> = members.iter().take(ITEMS + 1).cloned().collect();
+                out.push_str("[Module: null prototype] ");
+                let mut items = List::new(out, "{", "}");
+                for (at, (key, member)) in shown.into_iter().enumerate() {
+                    items.next();
+                    if at == ITEMS {
+                        items.out.push_str("...");
+                        break;
+                    }
+                    let _ = write!(items.out, "{}: ", lossy(&key));
+                    match self.member_value(member) {
+                        Some(value) => self.show(items.out, &value, inside),
+                        None => items.out.push_str("<uninitialized>"),
+                    }
+                }
+                items.end();
+            }
         }
     }
 

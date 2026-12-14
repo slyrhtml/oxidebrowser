@@ -8,6 +8,8 @@ use std::sync::Arc;
 
 use crate::{
     ast::*,
+    modules::MODULE,
+    parser::DEFAULT,
     realm::{Interp, Limit, ROOT, Thrown},
     value::{
         Access, ClassData, Closure, Kind, Object, ObjectId, Property, ScopeId, Slot, Value, lossy,
@@ -267,6 +269,7 @@ impl Interp {
             StmtKind::Declare(kind, list) => self.exec_declare(frame, *kind, list)?,
             StmtKind::Function(function) => self.declare_in_block(frame, function)?,
             StmtKind::Class(class) => self.exec_class(frame, class)?,
+            StmtKind::ExportDefault(value) => self.exec_default(frame, value)?,
             StmtKind::Return(value) => {
                 let value = match value {
                     Some(expr) => self.eval(frame, expr)?,
@@ -353,6 +356,76 @@ impl Interp {
 
     /// A function declaration inside a block, in code that is not strict, is
     /// also seen by the whole function once the block reaches it.
+    #[inline(never)]
+    fn exec_default(&mut self, frame: &mut Frame, value: &Expr) -> Eval<()> {
+        let value = self.eval_named(frame, value, &text("default"))?;
+        self.initialize(frame, &DEFAULT.into(), value);
+        Ok(())
+    }
+
+    /// Declares what a module declares. Its functions can be called from then
+    /// on, by modules that run before it.
+    pub(crate) fn instantiate(&mut self, scope: ScopeId, body: &Program, number: usize) {
+        self.hold(scope);
+        for name in &body.vars {
+            self.scope_mut(scope)
+                .declare(name, Some(Value::Undefined), Access::Changeable);
+        }
+        for statement in &body.body {
+            match &unlabelled(statement).kind {
+                StmtKind::Declare(kind @ (DeclKind::Let | DeclKind::Const), list) => {
+                    for declarator in list {
+                        self.declare_names(scope, &declarator.pattern, access_of(*kind));
+                    }
+                }
+                StmtKind::Class(class) => {
+                    if let Some(name) = &class.name {
+                        self.scope_mut(scope)
+                            .declare(name, None, Access::Changeable);
+                    }
+                }
+                StmtKind::ExportDefault(_) => {
+                    let name = DEFAULT.into();
+                    self.scope_mut(scope).declare(&name, None, Access::Constant);
+                }
+                StmtKind::Function(function) => {
+                    let Some(name) = &function.name else {
+                        continue;
+                    };
+                    let shown = if &**name == DEFAULT {
+                        text("default")
+                    } else {
+                        self.key(name)
+                    };
+                    let value = self.closure(function, scope, &Value::Undefined, shown);
+                    self.scope_mut(scope)
+                        .declare(name, Some(value), Access::Changeable);
+                }
+                _ => {}
+            }
+        }
+        let own = Some(Value::Number(number as f64));
+        self.scope_mut(scope)
+            .declare(&MODULE.into(), own, Access::Constant);
+    }
+
+    /// Runs the statements of a module that has been instantiated.
+    pub(crate) fn run_module_body(&mut self, scope: ScopeId, body: &Program) -> Eval<()> {
+        let mut frame = Frame {
+            scope,
+            variables: Some(scope),
+            this: Value::Undefined,
+            strict: true,
+            home: None,
+            deriving: None,
+        };
+        self.line = body.body.first().map_or(1, |s| s.line);
+        for statement in &body.body {
+            self.exec(&mut frame, statement)?;
+        }
+        Ok(())
+    }
+
     fn declare_in_block(&mut self, frame: &Frame, function: &Function) -> Eval<()> {
         let outermost = match frame.variables {
             Some(variables) => variables == frame.scope,
@@ -828,8 +901,18 @@ impl Interp {
         }
     }
 
+    /// Where the value of a binding is kept: an imported name's is with the
+    /// module it came from.
+    fn follow(&self, scope: ScopeId, at: usize) -> (ScopeId, usize) {
+        match self.scope(scope).bindings[at].access {
+            Access::Import { scope, at } => (scope, at as usize),
+            _ => (scope, at),
+        }
+    }
+
     fn read_name(&mut self, frame: &Frame, name: &Name) -> Eval<Value> {
         if let Some((scope, at)) = self.find(frame.scope, name) {
+            let (scope, at) = self.follow(scope, at);
             return match &self.scope(scope).bindings[at].value {
                 Some(value) => Ok(value.clone()),
                 None => Err(self.too_early(name)),
@@ -856,7 +939,7 @@ impl Interp {
             match binding.access {
                 Access::Changeable => self.scope_mut(scope).bindings[at].value = Some(value),
                 Access::OwnName if !frame.strict => {}
-                Access::Constant | Access::OwnName => {
+                Access::Constant | Access::OwnName | Access::Import { .. } => {
                     let message = format!("`{name}` is a constant and cannot be assigned to");
                     return Err(self.type_error(message));
                 }
@@ -915,6 +998,8 @@ impl Interp {
             | Expr::SuperCall(_)
             | Expr::SuperMember(_)
             | Expr::Destructure { .. }
+            | Expr::Import(_)
+            | Expr::ImportMeta
             | Expr::Await(_) => self.eval_rare(frame, expr)?,
             Expr::Unary { op, value } => self.eval_unary(frame, *op, value)?,
             Expr::Update {
@@ -997,6 +1082,11 @@ impl Interp {
                 self.eval_class(frame, class, name)?
             }
             Expr::SuperCall(arguments) => self.eval_super_call(frame, arguments)?,
+            Expr::Import(specifier) => {
+                let specifier = self.eval(frame, specifier)?;
+                self.import_call(frame.scope, &specifier)?
+            }
+            Expr::ImportMeta => self.import_meta(frame.scope),
             Expr::SuperMember(key) => self.eval_super_member(frame, key)?.0,
             Expr::Destructure { pattern, value } => {
                 let value = self.eval(frame, value)?;
