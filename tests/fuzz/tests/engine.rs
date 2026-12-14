@@ -39,6 +39,11 @@ const HTML: &[&str] = &[
     "<label for=a>",
     "<label>",
     "<fieldset disabled>",
+    "<details>",
+    "<details open>",
+    "</details>",
+    "<summary>",
+    "</summary>",
     "<br>",
     "<pre>",
     "<style>",
@@ -415,6 +420,7 @@ fn deep_nesting_of_one_thing_finishes() {
         "<ul><li>",
         "<button>",
         "<label>",
+        "<details open><summary>",
     ];
     on_a_big_stack(move || {
         for opener in openers {
