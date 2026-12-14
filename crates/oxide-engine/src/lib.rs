@@ -11,7 +11,13 @@ mod refresh;
 mod render;
 mod script;
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use oxide_css::Stylesheet;
 use oxide_dom::{Document, forms::FormState};
@@ -29,8 +35,13 @@ pub use oxide_style::{Color, FontFamily};
 pub use render::{Rendered, Snapshot, Target};
 pub use script::{Fetch, resolve_module};
 
-/// Most external stylesheets loaded for one page.
-const MAX_STYLESHEETS: usize = 32;
+/// Most external stylesheets loaded for one page. Sites built from components
+/// commonly link several dozen.
+const MAX_STYLESHEETS: usize = 256;
+/// No more stylesheets are fetched once a page has this much CSS.
+const MAX_STYLESHEET_BYTES: usize = 24 * 1024 * 1024;
+/// Stylesheets fetched at the same time.
+const SHEETS_AT_ONCE: usize = 6;
 /// The largest external script that is run, in bytes.
 const MAX_SCRIPT: usize = 2 * 1024 * 1024;
 /// Most `<meta http-equiv=refresh>` redirects followed for one load.
@@ -44,6 +55,14 @@ pub enum LoadError {
     Fetch(#[from] FetchError),
     #[error("Oxide cannot display {0} yet")]
     Unsupported(String),
+}
+
+/// Where a stylesheet of the page is to come from.
+enum Sheet {
+    /// Written in a `<style>` element.
+    Written(String),
+    /// The link at this place in the list of those to fetch.
+    Linked(usize),
 }
 
 /// A request to show a page.
@@ -169,19 +188,17 @@ impl Engine {
 
     /// Collects `<style>` and `<link rel=stylesheet>` in document order.
     fn load_stylesheets(&self, page: &mut Page) {
-        let mut sheets = Vec::new();
-        let mut linked = HashMap::new();
-        let mut external = 0;
+        let mut wanted = Vec::new();
+        let mut links = Vec::new();
+        let mut skipped = false;
         let doc = &page.document;
         for node in doc.descendants(doc.root()) {
             let Some(element) = doc.element(node) else {
                 continue;
             };
             let media = element.attr("media").unwrap_or("").to_owned();
-            // Where an external sheet came from.
-            let mut from = None::<Url>;
             let source = match element.name.as_str() {
-                "style" => doc.text_content(node),
+                "style" => Sheet::Written(doc.text_content(node)),
                 "link" => {
                     let is_sheet = element.attr("rel").is_some_and(|rel| {
                         let has = |wanted: &str| {
@@ -193,24 +210,42 @@ impl Engine {
                     let Some(href) = element.attr("href").filter(|_| is_sheet) else {
                         continue;
                     };
-                    if external >= MAX_STYLESHEETS {
-                        page.notes
-                            .push("too many stylesheets; some were skipped".to_owned());
-                        break;
+                    if links.len() >= MAX_STYLESHEETS {
+                        skipped = true;
+                        continue;
                     }
-                    external += 1;
-                    match self.stylesheet(&page.base, &page.url, href) {
-                        Ok((address, source)) => {
-                            from = Some(address);
-                            source
-                        }
-                        Err(error) => {
-                            page.notes.push(format!("stylesheet {href}: {error}"));
-                            continue;
-                        }
-                    }
+                    links.push(href.to_owned());
+                    Sheet::Linked(links.len() - 1)
                 }
                 _ => continue,
+            };
+            wanted.push((node, media, source));
+        }
+        let mut fetched = self.fetch_stylesheets(&page.base, &page.url, &links);
+        if skipped {
+            page.notes
+                .push("too many stylesheets; some were skipped".to_owned());
+        }
+
+        let mut sheets = Vec::new();
+        let mut linked = HashMap::new();
+        for (node, media, source) in wanted {
+            // Where an external sheet came from.
+            let mut from = None::<Url>;
+            let source = match source {
+                Sheet::Written(source) => source,
+                Sheet::Linked(index) => match fetched[index].take() {
+                    Some(Ok((address, source))) => {
+                        from = Some(address);
+                        source
+                    }
+                    Some(Err(error)) => {
+                        let href = &links[index];
+                        page.notes.push(format!("stylesheet {href}: {error}"));
+                        continue;
+                    }
+                    None => continue,
+                },
             };
             let mut sheet = Stylesheet::parse(&source);
             if let Some(from) = &from {
@@ -225,6 +260,42 @@ impl Engine {
         }
         page.sheets = Arc::new(sheets);
         page.linked = linked;
+    }
+
+    /// Fetches linked stylesheets, several at a time, and gives them in the
+    /// order asked. `None` for any left once the page had enough CSS.
+    fn fetch_stylesheets(
+        &self,
+        base: &Url,
+        page: &Url,
+        links: &[String],
+    ) -> Vec<Option<Result<(Url, String), LoadError>>> {
+        let next = AtomicUsize::new(0);
+        let kept = AtomicUsize::new(0);
+        let results: Vec<_> = links.iter().map(|_| Mutex::new(None)).collect();
+        std::thread::scope(|scope| {
+            for _ in 0..SHEETS_AT_ONCE.min(links.len()) {
+                scope.spawn(|| {
+                    while kept.load(Ordering::Relaxed) < MAX_STYLESHEET_BYTES {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(href) = links.get(index) else {
+                            break;
+                        };
+                        let fetched = self.stylesheet(base, page, href);
+                        if let Ok((_, source)) = &fetched {
+                            kept.fetch_add(source.len(), Ordering::Relaxed);
+                        }
+                        if let Ok(mut result) = results[index].lock() {
+                            *result = Some(fetched);
+                        }
+                    }
+                });
+            }
+        });
+        results
+            .into_iter()
+            .map(|result| result.into_inner().ok().flatten())
+            .collect()
     }
 
     /// The text of an external script or module of the page at `page`, and the
