@@ -1,5 +1,6 @@
 //! Running the syntax tree.
 
+mod private;
 mod suspending;
 
 pub(crate) use suspending::Coroutine;
@@ -12,8 +13,8 @@ use crate::{
     parser::DEFAULT,
     realm::{Interp, Limit, ROOT, Thrown},
     value::{
-        Access, ClassData, Closure, Kind, Object, ObjectId, Property, ScopeId, Slot, Value, lossy,
-        text,
+        Access, ClassData, Closure, FieldName, Kind, Object, ObjectId, Private, Property, ScopeId,
+        Slot, Value, lossy, text,
     },
 };
 
@@ -64,6 +65,8 @@ enum Give {
 enum Reference {
     Name(Name),
     Member(Value, Value),
+    /// A private member: what has it, the name's number and the name.
+    Private(Value, u32, Name),
 }
 
 /// What a loop does after its body ran.
@@ -113,6 +116,11 @@ fn describe(expr: &Expr) -> String {
             ..
         } => format!("{}.{}", describe(object), lossy(name)),
         Expr::OptionalChain(inner) => describe(inner),
+        Expr::Member {
+            object,
+            key: MemberKey::Private(name),
+            ..
+        } => format!("{}.{name}", describe(object)),
         Expr::SuperMember(MemberKey::Name(name)) => format!("super.{}", lossy(name)),
         _ => "this value".to_owned(),
     }
@@ -1000,6 +1008,8 @@ impl Interp {
             | Expr::Destructure { .. }
             | Expr::Import(_)
             | Expr::ImportMeta
+            | Expr::TaggedTemplate { .. }
+            | Expr::PrivateIn { .. }
             | Expr::Await(_) => self.eval_rare(frame, expr)?,
             Expr::Unary { op, value } => self.eval_unary(frame, *op, value)?,
             Expr::Update {
@@ -1054,8 +1064,7 @@ impl Interp {
                 if *optional && base.is_nullish() {
                     return Err(Abort::ShortCircuit);
                 }
-                let key = self.eval_key(frame, key)?;
-                self.get_member(&base, &key)?
+                self.member(frame, &base, key)?
             }
             Expr::OptionalChain(inner) => match self.eval(frame, inner) {
                 Err(Abort::ShortCircuit) => Value::Undefined,
@@ -1087,6 +1096,15 @@ impl Interp {
                 self.import_call(frame.scope, &specifier)?
             }
             Expr::ImportMeta => self.import_meta(frame.scope),
+            Expr::TaggedTemplate {
+                tag,
+                strings,
+                values,
+            } => self.eval_tagged(frame, tag, strings, values)?,
+            Expr::PrivateIn { name, object } => {
+                let object = self.eval(frame, object)?;
+                Value::Boolean(self.has_private(frame.scope, name, &object)?)
+            }
             Expr::SuperMember(key) => self.eval_super_member(frame, key)?.0,
             Expr::Destructure { pattern, value } => {
                 let value = self.eval(frame, value)?;
@@ -1099,11 +1117,69 @@ impl Interp {
         })
     }
 
+    /// `base.key` or `base[key]`.
+    fn member(&mut self, frame: &mut Frame, base: &Value, key: &MemberKey) -> Eval<Value> {
+        if let MemberKey::Private(name) = key {
+            let number = self.private_name(frame.scope, name)?;
+            return self.get_private(base, number, name);
+        }
+        let key = self.eval_key(frame, key)?;
+        self.get_member(base, &key)
+    }
+
     fn eval_key(&mut self, frame: &mut Frame, key: &MemberKey) -> Eval<Value> {
         match key {
             MemberKey::Name(name) => Ok(Value::String(name.clone())),
             MemberKey::Computed(expr) => self.eval(frame, expr),
+            MemberKey::Private(_) => {
+                Err(self.error(Thrown::Syntax, "a private member cannot be used here"))
+            }
         }
+    }
+
+    #[inline(never)]
+    fn eval_tagged(
+        &mut self,
+        frame: &mut Frame,
+        tag: &Expr,
+        strings: &Arc<TemplateStrings>,
+        values: &[Expr],
+    ) -> Eval<Value> {
+        let (function, this) = self.callee(frame, tag)?;
+        let mut arguments = vec![self.template_object(strings)];
+        for value in values {
+            arguments.push(self.eval(frame, value)?);
+        }
+        if !self.is_callable(&function) {
+            let message = format!("{} is not a function", describe(tag));
+            return Err(self.type_error(message));
+        }
+        self.call(&function, this, &arguments)
+    }
+
+    /// The strings a tag is given: one frozen array for each place in the
+    /// source, made the first time it is run.
+    fn template_object(&mut self, strings: &Arc<TemplateStrings>) -> Value {
+        let place = Arc::as_ptr(strings) as usize;
+        if let Some((_, made)) = self.templates.get(&place) {
+            return Value::Object(*made);
+        }
+        let units: usize = strings.raw.iter().map(|raw| raw.len()).sum();
+        self.charge(units * 4);
+        let raw = strings.raw.iter().cloned().map(Value::String).map(Some);
+        let raw = self.array(raw.collect());
+        let cooked = strings.cooked.iter().cloned();
+        let cooked = cooked.map(|c| Some(c.map_or(Value::Undefined, Value::String)));
+        let cooked = self.array(cooked.collect());
+        self.define(cooked, text("raw"), Property::fixed(Value::Object(raw)));
+        for id in [raw, cooked] {
+            let object = self.object_mut(id);
+            object.frozen = true;
+            object.extensible = false;
+        }
+        // Holding the source keeps another from taking its place.
+        self.templates.insert(place, (strings.clone(), cooked));
+        Value::Object(cooked)
     }
 
     fn eval_template(
@@ -1232,6 +1308,9 @@ impl Interp {
     fn eval_property_key(&mut self, frame: &mut Frame, key: &Key) -> Eval<Text> {
         match key {
             Key::Fixed(key) => Ok(key.clone()),
+            Key::Private(_) => {
+                Err(self.error(Thrown::Syntax, "a private member cannot be used here"))
+            }
             Key::Computed(expr) => {
                 let value = self.eval(frame, expr)?;
                 self.to_string(&value)
@@ -1361,9 +1440,12 @@ impl Interp {
 
         let mut data = ClassData {
             derived,
+            methods: Vec::new(),
             fields: Vec::new(),
         };
         let mut statics = Vec::new();
+        let mut static_methods = Vec::new();
+        self.declare_privates(frame.scope, &class.members);
         for member in &class.members {
             self.step(1)?;
             self.charge(80);
@@ -1372,7 +1454,13 @@ impl Interp {
             } else {
                 prototype
             };
-            let key = self.eval_property_key(frame, &member.key)?;
+            let (key, private) = match &member.key {
+                Key::Private(name) => {
+                    let number = self.private_name(frame.scope, name)?;
+                    (self.key(name), Some(number))
+                }
+                key => (self.eval_property_key(frame, key)?, None),
+            };
             if member.is_static && *key == *text("prototype") {
                 return Err(self.type_error("a static member cannot be called `prototype`"));
             }
@@ -1385,6 +1473,25 @@ impl Interp {
             let Some(made_id) = made.object() else {
                 continue;
             };
+            if let Some(number) = private {
+                let methods = if member.is_static {
+                    &mut static_methods
+                } else {
+                    &mut data.methods
+                };
+                match &member.kind {
+                    MemberKind::Method(_) => methods.push((number, Private::Method(made_id))),
+                    MemberKind::Get(_) => add_accessor(methods, number, Some(made_id), None),
+                    MemberKind::Set(_) => add_accessor(methods, number, None, Some(made_id)),
+                    MemberKind::Field(_) if member.is_static => {
+                        statics.push((FieldName::Private(number), made_id));
+                    }
+                    MemberKind::Field(_) => {
+                        data.fields.push((FieldName::Private(number), made_id));
+                    }
+                }
+                continue;
+            }
             match &member.kind {
                 MemberKind::Method(_) => self.define(on, key, Property::hidden(made)),
                 MemberKind::Get(_) | MemberKind::Set(_) => {
@@ -1402,8 +1509,10 @@ impl Interp {
                     };
                     self.define(on, key, property);
                 }
-                MemberKind::Field(_) if member.is_static => statics.push((key, made_id)),
-                MemberKind::Field(_) => data.fields.push((key, made_id)),
+                MemberKind::Field(_) if member.is_static => {
+                    statics.push((FieldName::Public(key), made_id));
+                }
+                MemberKind::Field(_) => data.fields.push((FieldName::Public(key), made_id)),
             }
         }
         if let Kind::Closure(closure) = &mut self.object_mut(constructor).kind {
@@ -1412,17 +1521,25 @@ impl Interp {
         if let Some(name) = &class.name {
             self.initialize(frame, name, value.clone());
         }
+        for (number, method) in static_methods {
+            self.add_private(constructor, number, method)?;
+        }
         self.add_fields(&statics, constructor)?;
         Ok(value)
     }
 
     /// Gives an object its fields, each value made with the object for `this`.
-    fn add_fields(&mut self, fields: &[(Text, ObjectId)], to: ObjectId) -> Eval<()> {
-        for (key, initial) in fields {
+    fn add_fields(&mut self, fields: &[(FieldName, ObjectId)], to: ObjectId) -> Eval<()> {
+        for (name, initial) in fields {
             self.step(1)?;
             self.charge(80);
             let value = self.call(&Value::Object(*initial), Value::Object(to), &[])?;
-            self.define(to, key.clone(), Property::plain(value));
+            match name {
+                FieldName::Public(key) => self.define(to, key.clone(), Property::plain(value)),
+                FieldName::Private(number) => {
+                    self.add_private(to, *number, Private::Field(value))?;
+                }
+            }
         }
         Ok(())
     }
@@ -1432,9 +1549,16 @@ impl Interp {
         let Kind::Closure(closure) = &self.object(constructor).kind else {
             return Ok(());
         };
-        let fields = closure.class.as_ref().map(|c| c.fields.clone());
-        match (fields, object.object()) {
-            (Some(fields), Some(id)) => self.add_fields(&fields, id),
+        let class = closure.class.as_ref();
+        let given = class.map(|c| (c.methods.clone(), c.fields.clone()));
+        match (given, object.object()) {
+            (Some((methods, fields)), Some(id)) => {
+                for (number, method) in methods {
+                    self.step(1)?;
+                    self.add_private(id, number, method)?;
+                }
+                self.add_fields(&fields, id)
+            }
             _ => Ok(()),
         }
     }
@@ -1548,6 +1672,10 @@ impl Interp {
             Expr::Name(name) => Ok(Reference::Name(name.clone())),
             Expr::Member { object, key, .. } => {
                 let base = self.eval(frame, object)?;
+                if let MemberKey::Private(name) = key {
+                    let number = self.private_name(frame.scope, name)?;
+                    return Ok(Reference::Private(base, number, name.clone()));
+                }
                 let key = self.eval_key(frame, key)?;
                 Ok(Reference::Member(base, key))
             }
@@ -1559,6 +1687,7 @@ impl Interp {
         match reference {
             Reference::Name(name) => self.read_name(frame, name),
             Reference::Member(base, key) => self.get_member(base, key),
+            Reference::Private(base, number, name) => self.get_private(base, *number, name),
         }
     }
 
@@ -1566,6 +1695,7 @@ impl Interp {
         match reference {
             Reference::Name(name) => self.write_name(frame, name, value),
             Reference::Member(base, key) => self.set_member(base, key, value, frame.strict),
+            Reference::Private(base, number, name) => self.set_private(base, *number, name, value),
         }
     }
 
@@ -1597,7 +1727,7 @@ impl Interp {
                     let key = self.key(name);
                     self.eval_named(frame, value, &key)?
                 }
-                Reference::Member(..) => self.eval(frame, value)?,
+                Reference::Member(..) | Reference::Private(..) => self.eval(frame, value)?,
             },
             AssignOp::Apply(op) => {
                 let old = self.read(frame, &reference)?;
@@ -1616,15 +1746,10 @@ impl Interp {
         Ok(new)
     }
 
-    fn eval_call(
-        &mut self,
-        frame: &mut Frame,
-        callee: &Expr,
-        arguments: &[Item],
-        optional: bool,
-    ) -> Eval<Value> {
-        let (function, this) = match callee {
-            // A method is called on the object it was found on.
+    /// What is being called, and the `this` it gets: a method is called on the
+    /// object it was found on.
+    fn callee(&mut self, frame: &mut Frame, callee: &Expr) -> Eval<(Value, Value)> {
+        Ok(match callee {
             Expr::Member {
                 object,
                 key,
@@ -1634,12 +1759,21 @@ impl Interp {
                 if *optional && base.is_nullish() {
                     return Err(Abort::ShortCircuit);
                 }
-                let key = self.eval_key(frame, key)?;
-                (self.get_member(&base, &key)?, base)
+                (self.member(frame, &base, key)?, base)
             }
             Expr::SuperMember(key) => self.eval_super_member(frame, key)?,
             _ => (self.eval(frame, callee)?, Value::Undefined),
-        };
+        })
+    }
+
+    fn eval_call(
+        &mut self,
+        frame: &mut Frame,
+        callee: &Expr,
+        arguments: &[Item],
+        optional: bool,
+    ) -> Eval<Value> {
+        let (function, this) = self.callee(frame, callee)?;
         if optional && function.is_nullish() {
             return Err(Abort::ShortCircuit);
         }
@@ -1922,6 +2056,29 @@ impl Interp {
         self.define(id, text("length"), Property::hidden(length));
         Value::Object(id)
     }
+}
+
+/// Adds a getter or a setter to those of a class, joining it to the other of
+/// its name.
+fn add_accessor(
+    methods: &mut Vec<(u32, Private)>,
+    number: u32,
+    get: Option<ObjectId>,
+    set: Option<ObjectId>,
+) {
+    for (name, private) in methods.iter_mut() {
+        if *name == number
+            && let Private::Accessor {
+                get: old_get,
+                set: old_set,
+            } = private
+        {
+            *old_get = get.or(*old_get);
+            *old_set = set.or(*old_set);
+            return;
+        }
+    }
+    methods.push((number, Private::Accessor { get, set }));
 }
 
 fn access_of(kind: DeclKind) -> Access {

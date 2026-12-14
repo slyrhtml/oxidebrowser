@@ -1,11 +1,14 @@
 //! Tokens into a syntax tree, by recursive descent.
 
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use crate::{
     SyntaxError,
     ast::*,
-    lexer::{Lexer, Spanned, Token},
+    lexer::{Lexer, Piece, Spanned, Token},
 };
 
 /// Deepest that brackets, blocks and the like may sit inside one another. Each
@@ -96,6 +99,24 @@ enum Infix {
     Logical(LogicalOp),
 }
 
+/// What a private name of a class was declared as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Declared {
+    Get,
+    Set,
+    /// A field, a method, or a getter with its setter.
+    Whole,
+}
+
+/// The private names of a class being read.
+#[derive(Debug, Default)]
+struct Privates {
+    /// With whether each is static.
+    declared: HashMap<Name, (Declared, bool)>,
+    /// What was used and where, to be checked once all are declared.
+    used: Vec<(Name, usize)>,
+}
+
 /// What a module says it takes and gives, as it is gathered.
 #[derive(Debug, Default)]
 struct Links {
@@ -173,6 +194,7 @@ fn start(source: &str) -> Result<Parser<'_>, SyntaxError> {
         method: None,
         awaited: 0,
         links: None,
+        privates: Vec::new(),
     })
 }
 
@@ -296,6 +318,8 @@ struct Parser<'a> {
     awaited: u32,
     /// In a module: what it takes and gives.
     links: Option<Links>,
+    /// Of each class around what is being read.
+    privates: Vec<Privates>,
 }
 
 fn text(name: &str) -> Text {
@@ -304,6 +328,17 @@ fn text(name: &str) -> Text {
 
 fn is_target(expr: &Expr) -> bool {
     matches!(expr, Expr::Name(_) | Expr::Member { .. })
+}
+
+fn deletes_private(value: &Expr) -> bool {
+    match value {
+        Expr::Member {
+            key: MemberKey::Private(_),
+            ..
+        } => true,
+        Expr::OptionalChain(inner) => deletes_private(inner),
+        _ => false,
+    }
 }
 
 /// The constructor of a class that writes none: one that extends another hands
@@ -713,7 +748,7 @@ impl Parser<'_> {
             Token::Name(word) => self.fail(format!("unexpected `{word}`")),
             Token::Number(_) => self.fail("unexpected number"),
             Token::String(_) => self.fail("unexpected string"),
-            Token::Template(..) => self.fail("unexpected template"),
+            Token::Template(_) => self.fail("unexpected template"),
         }
     }
 
@@ -1343,6 +1378,8 @@ impl Parser<'_> {
             None
         };
         self.expect("{")?;
+        // What it extends does not see its private names; its body does.
+        self.privates.push(Privates::default());
         let mut constructor = None;
         let mut members = Vec::new();
         while !self.eat("}")? {
@@ -1351,6 +1388,7 @@ impl Parser<'_> {
             }
             self.class_member(parent.is_some(), &mut constructor, &mut members)?;
         }
+        self.leave_privates()?;
         self.no_await_since(before, "`await` in the head or keys of a class is")?;
         self.facts.strict = strict;
         let constructor = constructor.unwrap_or_else(|| default_constructor(parent.is_some()));
@@ -1386,6 +1424,7 @@ impl Parser<'_> {
         }
         let mut accessor = None;
         let mut is_async = false;
+        let at = self.current.at;
         match word.as_deref() {
             Some(word @ ("get" | "set")) if !self.ends_member_name() => {
                 accessor = Some(word == "set");
@@ -1412,6 +1451,14 @@ impl Parser<'_> {
                 return self.fail("a static member cannot be called `prototype`");
             }
             self.method = Some(false);
+            if let Key::Private(name) = &key {
+                let as_what = match accessor {
+                    None => Declared::Whole,
+                    Some(false) => Declared::Get,
+                    Some(true) => Declared::Set,
+                };
+                self.declare_private(name, as_what, is_static, at)?;
+            }
             let function = self.function(None, is_async)?;
             let kind = match accessor {
                 None => MemberKind::Method(function),
@@ -1436,6 +1483,9 @@ impl Parser<'_> {
         if accessor.is_some() || is_async || named("constructor") {
             return self.fail("expected `(`");
         }
+        if let Key::Private(name) = &key {
+            self.declare_private(name, Declared::Whole, is_static, at)?;
+        }
         let kind = MemberKind::Field(self.field()?);
         self.semicolon()?;
         members.push(ClassMember {
@@ -1448,9 +1498,89 @@ impl Parser<'_> {
 
     fn member_key(&mut self) -> Parsed<Key> {
         if self.is("#") {
-            return self.unsupported("private names are");
+            let name = self.private_name()?;
+            if &*name == "#constructor" {
+                return self.fail("nothing can be called `#constructor`");
+            }
+            return Ok(Key::Private(name));
         }
         Ok(self.key()?.0)
+    }
+
+    /// From a `#`, the name with it.
+    fn private_name(&mut self) -> Parsed<Name> {
+        let hash = self.current.at;
+        self.advance()?;
+        match &self.current.token {
+            // Nothing may come between the two.
+            Token::Name(word) if self.current.at == hash + 1 => {
+                let name: Name = format!("#{word}").into();
+                self.advance()?;
+                Ok(name)
+            }
+            _ => self.unexpected(),
+        }
+    }
+
+    /// A private name used to reach something.
+    fn use_private(&mut self) -> Parsed<Name> {
+        let at = self.current.at;
+        let name = self.private_name()?;
+        let Some(privates) = self.privates.last_mut() else {
+            let message = format!("`{name}` is only for inside a class that declares it");
+            return Err(self.lexer.error(at, message, false));
+        };
+        privates.used.push((name.clone(), at));
+        Ok(name)
+    }
+
+    fn declare_private(
+        &mut self,
+        name: &Name,
+        as_what: Declared,
+        is_static: bool,
+        at: usize,
+    ) -> Parsed<()> {
+        let Some(privates) = self.privates.last_mut() else {
+            return Ok(());
+        };
+        let now = match privates.declared.get(name) {
+            None => as_what,
+            // A getter and a setter make one of the two.
+            Some(&(Declared::Get, was)) if as_what == Declared::Set && was == is_static => {
+                Declared::Whole
+            }
+            Some(&(Declared::Set, was)) if as_what == Declared::Get && was == is_static => {
+                Declared::Whole
+            }
+            Some(_) => {
+                let message = format!("`{name}` is declared twice");
+                return Err(self.lexer.error(at, message, false));
+            }
+        };
+        privates.declared.insert(name.clone(), (now, is_static));
+        Ok(())
+    }
+
+    /// At the end of a class: what it used and did not declare has to be
+    /// declared by a class around it.
+    fn leave_privates(&mut self) -> Parsed<()> {
+        let Some(privates) = self.privates.pop() else {
+            return Ok(());
+        };
+        for (name, at) in privates.used {
+            if privates.declared.contains_key(&name) {
+                continue;
+            }
+            match self.privates.last_mut() {
+                Some(around) => around.used.push((name, at)),
+                None => {
+                    let message = format!("`{name}` is not declared by a class around it");
+                    return Err(self.lexer.error(at, message, false));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// What a field starts as, as a function that returns it.
@@ -1780,7 +1910,12 @@ impl Parser<'_> {
 
     /// Operators binding at least as tightly as `least`.
     fn binary(&mut self, least: u8, first: Option<Expr>) -> Parsed<Expr> {
-        let mut left = self.unary(first)?;
+        let private = first.is_none() && least <= 7 && self.is("#") && !self.allowed.no_in;
+        let mut left = if private {
+            self.private_in()?
+        } else {
+            self.unary(first)?
+        };
         while let Some((op, binding)) = infix(&self.current.token) {
             let ruled_out = self.allowed.no_in && self.word() == Some("in");
             if binding < least || ruled_out {
@@ -1811,6 +1946,17 @@ impl Parser<'_> {
             };
         }
         Ok(left)
+    }
+
+    /// `#name in object`, from the `#`.
+    fn private_in(&mut self) -> Parsed<Expr> {
+        let name = self.use_private()?;
+        self.expect_word("in")?;
+        let object = self.nested(|parser| parser.binary(8, None))?;
+        Ok(Expr::PrivateIn {
+            name,
+            object: Box::new(object),
+        })
     }
 
     /// The `++` or `--` here, if there is one.
@@ -1862,6 +2008,9 @@ impl Parser<'_> {
                 let before = self.awaited;
                 let value = self.nested(|parser| parser.unary(None))?;
                 if op == UnaryOp::Delete {
+                    if deletes_private(&value) {
+                        return self.fail("a private member cannot be deleted");
+                    }
                     self.no_await_since(before, "`await` in what is deleted is")?;
                 }
                 if self.is("**") {
@@ -1921,14 +2070,22 @@ impl Parser<'_> {
                     optional,
                 }
             } else if optional || self.eat(".")? {
-                let name = self.property_name()?;
+                let key = if self.is("#") {
+                    MemberKey::Private(self.use_private()?)
+                } else {
+                    MemberKey::Name(text(&self.property_name()?))
+                };
                 Expr::Member {
                     object: object(value),
-                    key: MemberKey::Name(text(&name)),
+                    key,
                     optional,
                 }
-            } else if matches!(self.current.token, Token::Template(..)) {
-                return self.unsupported("tagged templates are");
+            } else if let Token::Template(first) = &self.current.token {
+                if chain_may_stop {
+                    return self.fail("a tagged template cannot follow `?.`");
+                }
+                let first = (**first).clone();
+                self.tagged(value, first)?
             } else {
                 break;
             };
@@ -1943,9 +2100,6 @@ impl Parser<'_> {
 
     /// Any word, reserved or not, names a property.
     fn property_name(&mut self) -> Parsed<Name> {
-        if self.is("#") {
-            return self.unsupported("private names are");
-        }
         let Token::Name(name) = &self.current.token else {
             return self.unexpected();
         };
@@ -2007,7 +2161,10 @@ impl Parser<'_> {
         let value = match &self.current.token {
             Token::Number(value) => Expr::Number(*value),
             Token::String(value) => Expr::String(value.clone()),
-            Token::Template(first, done) => return self.template(first.clone(), *done),
+            Token::Template(first) => {
+                let first = (**first).clone();
+                return self.template(first);
+            }
             Token::Punct("(") => {
                 self.advance()?;
                 let value = self.bracketed(Self::expression)?;
@@ -2023,7 +2180,6 @@ impl Parser<'_> {
                     flags: flags.into(),
                 }
             }
-            Token::Punct("#") => return self.unsupported("private names are"),
             Token::Punct("@") => return self.unsupported("decorators are"),
             Token::Name(word) => match &**word {
                 "true" => Expr::Boolean(true),
@@ -2091,7 +2247,10 @@ impl Parser<'_> {
         Ok(Expr::Class(self.class(name)?))
     }
 
-    fn template(&mut self, first: Text, mut done: bool) -> Parsed<Expr> {
+    /// The pieces of a template and the values between them, from its first
+    /// piece.
+    fn template_parts(&mut self, first: Piece) -> Parsed<(Vec<Piece>, Vec<Expr>)> {
+        let mut done = first.last;
         let mut pieces = vec![first];
         let mut values = Vec::new();
         while !done {
@@ -2101,14 +2260,36 @@ impl Parser<'_> {
                 return self.fail("expected `}`");
             }
             // The lexer is just past the `}`, where the text goes on.
-            let Token::Template(piece, last) = self.lexer.template_piece()? else {
+            let Token::Template(piece) = self.lexer.template_piece()? else {
                 return self.unexpected();
             };
-            pieces.push(piece);
-            done = last;
+            done = piece.last;
+            pieces.push(*piece);
         }
         self.advance()?;
-        Ok(Expr::Template { pieces, values })
+        Ok((pieces, values))
+    }
+
+    fn template(&mut self, first: Piece) -> Parsed<Expr> {
+        let (pieces, values) = self.template_parts(first)?;
+        let pieces = pieces.into_iter().map(|piece| piece.cooked);
+        Ok(Expr::Template {
+            pieces: pieces.collect::<Result<_, _>>()?,
+            values,
+        })
+    }
+
+    fn tagged(&mut self, tag: Expr, first: Piece) -> Parsed<Expr> {
+        let (pieces, values) = self.template_parts(first)?;
+        let strings = TemplateStrings {
+            cooked: pieces.iter().map(|p| p.cooked.clone().ok()).collect(),
+            raw: pieces.into_iter().map(|p| p.raw).collect(),
+        };
+        Ok(Expr::TaggedTemplate {
+            tag: Box::new(tag),
+            strings: Arc::new(strings),
+            values,
+        })
     }
 
     fn array(&mut self) -> Parsed<Expr> {

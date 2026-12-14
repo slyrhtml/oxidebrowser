@@ -8,10 +8,21 @@ pub(crate) enum Token {
     Name(Name),
     Number(f64),
     String(Text),
-    /// The text of a template up to `${`, or with `true` up to its end.
-    Template(Text, bool),
+    Template(Box<Piece>),
     Punct(&'static str),
     End,
+}
+
+/// The text of a template up to `${` or its end.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Piece {
+    /// What the text stands for, unless it holds an escape that is not one.
+    /// Only a tagged template may.
+    pub cooked: Result<Text, SyntaxError>,
+    /// The text as written.
+    pub raw: Text,
+    /// Whether the template ends here.
+    pub last: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -357,23 +368,51 @@ impl<'a> Lexer<'a> {
 
     /// Reads template text, from after the backtick or the `}` of a value.
     pub fn template_piece(&mut self) -> Result<Token, SyntaxError> {
-        let mut text = Vec::new();
-        loop {
+        // Found first, so that a bad escape does not hide where it ends.
+        let start = self.pos;
+        let (end, last) = loop {
             if self.rest().starts_with("${") {
                 self.pos += 2;
-                return Ok(Token::Template(text.into(), false));
+                break (self.pos - 2, false);
             }
             match self.bump() {
-                Some('`') => return Ok(Token::Template(text.into(), true)),
+                Some('`') => break (self.pos - 1, true),
+                Some('\\') => {
+                    self.bump();
+                }
+                Some(_) => {}
+                None => return Err(self.invalid("unterminated template")),
+            }
+        };
+        // Line ends in a template are all newlines.
+        let raw = self.source[start..end]
+            .replace("\r\n", "\n")
+            .replace('\r', "\n");
+        let after = (self.pos, self.line);
+        self.pos = start;
+        let cooked = self.cook(end);
+        (self.pos, self.line) = after;
+        Ok(Token::Template(Box::new(Piece {
+            cooked,
+            raw: raw.encode_utf16().collect::<Vec<_>>().into(),
+            last,
+        })))
+    }
+
+    /// What template text up to byte `end` stands for.
+    fn cook(&mut self, end: usize) -> Result<Text, SyntaxError> {
+        let mut text = Vec::new();
+        while self.pos < end {
+            match self.bump() {
                 Some('\\') => self.escape(&mut text)?,
-                // Line ends in a template are all newlines.
                 Some('\r') => {
                     self.eat('\n');
                     text.push(0x0A);
                 }
                 Some(c) => text.extend(c.encode_utf16(&mut [0; 2]).iter()),
-                None => return Err(self.invalid("unterminated template")),
+                None => break,
             }
         }
+        Ok(text.into())
     }
 }

@@ -226,8 +226,17 @@ pub(crate) struct Closure {
 pub(crate) struct ClassData {
     /// Whether it extends a class, whose constructor makes the object.
     pub derived: bool,
+    /// The private methods each object gets.
+    pub methods: Vec<(u32, Private)>,
     /// The fields of each object, with the functions that give their values.
-    pub fields: Vec<(Text, ObjectId)>,
+    pub fields: Vec<(FieldName, ObjectId)>,
+}
+
+/// What a field is kept under.
+#[derive(Debug, Clone)]
+pub(crate) enum FieldName {
+    Public(Text),
+    Private(u32),
 }
 
 /// What `bind` makes.
@@ -286,6 +295,20 @@ pub(crate) struct Object {
     pub kind: Kind,
     pub extensible: bool,
     pub frozen: bool,
+    /// What it holds under private names, by their numbers.
+    #[allow(clippy::box_collection)]
+    pub privates: Option<Box<Vec<(u32, Private)>>>,
+}
+
+/// What an object holds under one private name.
+#[derive(Debug, Clone)]
+pub(crate) enum Private {
+    Field(Value),
+    Method(ObjectId),
+    Accessor {
+        get: Option<ObjectId>,
+        set: Option<ObjectId>,
+    },
 }
 
 impl Object {
@@ -296,6 +319,7 @@ impl Object {
             kind,
             extensible: true,
             frozen: false,
+            privates: None,
         }
     }
 

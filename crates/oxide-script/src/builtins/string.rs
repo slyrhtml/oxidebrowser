@@ -113,6 +113,26 @@ pub(super) fn install(interp: &mut Interp) {
         }
         interp.string_value(units)
     });
+    interp.method(string, "raw", 1, |interp, _, arguments| {
+        let cooked = interp.to_object(&arg(arguments, 0))?;
+        let raw = interp.get(cooked, &text("raw"))?;
+        let raw = interp.to_object(&raw)?;
+        let length = interp.get(raw, &text("length"))?;
+        let length = interp.to_number(&length)?.max(0.0).min(u32::MAX.into()) as u32;
+        let mut units = Vec::new();
+        for at in 0..length {
+            interp.step(1)?;
+            let piece = interp.get(raw, &text(&at.to_string()))?;
+            units.extend_from_slice(&interp.to_string(&piece)?);
+            if at + 1 < length
+                && let Some(value) = arguments.get(at as usize + 1)
+            {
+                units.extend_from_slice(&interp.to_string(value)?);
+            }
+            interp.check_length(units.len())?;
+        }
+        interp.string_value(units)
+    });
     interp.method(string, "fromCodePoint", 1, |interp, _, arguments| {
         let mut units = Vec::new();
         for value in arguments {

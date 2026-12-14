@@ -224,14 +224,14 @@ fn at<T>(node: &T) -> usize {
 
 fn key_awaits(running: &mut Running, key: &Key) -> bool {
     match key {
-        Key::Fixed(_) => false,
+        Key::Fixed(_) | Key::Private(_) => false,
         Key::Computed(expr) => expr_awaits(running, expr),
     }
 }
 
 fn member_awaits(running: &mut Running, key: &MemberKey) -> bool {
     match key {
-        MemberKey::Name(_) => false,
+        MemberKey::Name(_) | MemberKey::Private(_) => false,
         MemberKey::Computed(expr) => expr_awaits(running, expr),
     }
 }
@@ -261,6 +261,10 @@ fn expr_awaits(running: &mut Running, expr: &Expr) -> bool {
         | Expr::SuperMember(_)
         | Expr::ImportMeta => false,
         Expr::Import(specifier) => expr_awaits(running, specifier),
+        Expr::PrivateIn { object, .. } => expr_awaits(running, object),
+        Expr::TaggedTemplate { tag, values, .. } => {
+            expr_awaits(running, tag) || values.iter().any(|e| expr_awaits(running, e))
+        }
         Expr::Template { values, .. } => values.iter().any(|e| expr_awaits(running, e)),
         Expr::Array(items) => items
             .iter()
@@ -760,6 +764,8 @@ async fn property_key(running: &mut Running, frame: &mut Frame, key: &Key) -> Ev
             let value = eval(running, frame, expr).await?;
             running.interp.to_string(&value)
         }
+        // Only a class has these, and its keys cannot wait.
+        Key::Private(_) => running.interp.eval_property_key(frame, key),
     }
 }
 
@@ -767,7 +773,40 @@ async fn member_key(running: &mut Running, frame: &mut Frame, key: &MemberKey) -
     match key {
         MemberKey::Name(name) => Ok(Value::String(name.clone())),
         MemberKey::Computed(expr) => eval(running, frame, expr).await,
+        MemberKey::Private(_) => running.interp.eval_key(frame, key),
     }
+}
+
+async fn member(
+    running: &mut Running,
+    frame: &mut Frame,
+    base: &Value,
+    key: &MemberKey,
+) -> Eval<Value> {
+    if let MemberKey::Private(_) = key {
+        return running.interp.member(frame, base, key);
+    }
+    let key = member_key(running, frame, key).await?;
+    running.interp.get_member(base, &key)
+}
+
+/// What is being called, and the `this` it gets.
+async fn callee(running: &mut Running, frame: &mut Frame, callee: &Expr) -> Eval<(Value, Value)> {
+    Ok(match callee {
+        Expr::Member {
+            object,
+            key,
+            optional,
+        } => {
+            let base = eval(running, frame, object).await?;
+            if *optional && base.is_nullish() {
+                return Err(Abort::ShortCircuit);
+            }
+            (member(running, frame, &base, key).await?, base)
+        }
+        Expr::SuperMember(key) => running.interp.eval_super_member(frame, key)?,
+        _ => (eval(running, frame, callee).await?, Value::Undefined),
+    })
 }
 
 async fn items(running: &mut Running, frame: &mut Frame, list: &[Item]) -> Eval<Vec<Value>> {
@@ -788,6 +827,10 @@ async fn reference(running: &mut Running, frame: &mut Frame, target: &Expr) -> E
     match target {
         Expr::Member { object, key, .. } => {
             let base = eval(running, frame, object).await?;
+            if let MemberKey::Private(name) = key {
+                let number = running.interp.private_name(frame.scope, name)?;
+                return Ok(Reference::Private(base, number, name.clone()));
+            }
             let key = member_key(running, frame, key).await?;
             Ok(Reference::Member(base, key))
         }
@@ -899,8 +942,7 @@ fn eval<'a>(running: &'a mut Running, frame: &'a mut Frame, expr: &'a Expr) -> L
                 if *optional && base.is_nullish() {
                     return Err(Abort::ShortCircuit);
                 }
-                let key = member_key(running, frame, key).await?;
-                running.interp.get_member(&base, &key)?
+                member(running, frame, &base, key).await?
             }
             Expr::OptionalChain(inner) => match eval(running, frame, inner).await {
                 Err(Abort::ShortCircuit) => Value::Undefined,
@@ -919,6 +961,26 @@ fn eval<'a>(running: &'a mut Running, frame: &'a mut Frame, expr: &'a Expr) -> L
                     last = eval(running, frame, expr).await?;
                 }
                 last
+            }
+            Expr::PrivateIn { name, object } => {
+                let object = eval(running, frame, object).await?;
+                Value::Boolean(running.interp.has_private(frame.scope, name, &object)?)
+            }
+            Expr::TaggedTemplate {
+                tag,
+                strings,
+                values,
+            } => {
+                let (function, this) = callee(running, frame, tag).await?;
+                let mut arguments = vec![running.interp.template_object(strings)];
+                for value in values {
+                    arguments.push(eval(running, frame, value).await?);
+                }
+                if !running.interp.is_callable(&function) {
+                    let message = format!("{} is not a function", describe(tag));
+                    return Err(running.interp.type_error(message));
+                }
+                running.interp.call(&function, this, &arguments)?
             }
             Expr::Import(specifier) => {
                 let specifier = eval(running, frame, specifier).await?;
@@ -974,7 +1036,7 @@ async fn assign(
                 let name = running.interp.key(name);
                 eval_named(running, frame, value, &name).await?
             }
-            Reference::Member(..) => eval(running, frame, value).await?,
+            Reference::Member(..) | Reference::Private(..) => eval(running, frame, value).await?,
         },
         AssignOp::Apply(op) => {
             let old = running.interp.read(frame, &reference)?;
@@ -1000,22 +1062,7 @@ async fn invoke(
     arguments: &[Item],
     optional: bool,
 ) -> Eval<Value> {
-    let (function, this) = match callee {
-        Expr::Member {
-            object,
-            key,
-            optional,
-        } => {
-            let base = eval(running, frame, object).await?;
-            if *optional && base.is_nullish() {
-                return Err(Abort::ShortCircuit);
-            }
-            let key = member_key(running, frame, key).await?;
-            (running.interp.get_member(&base, &key)?, base)
-        }
-        Expr::SuperMember(key) => running.interp.eval_super_member(frame, key)?,
-        _ => (eval(running, frame, callee).await?, Value::Undefined),
-    };
+    let (function, this) = self::callee(running, frame, callee).await?;
     if optional && function.is_nullish() {
         return Err(Abort::ShortCircuit);
     }

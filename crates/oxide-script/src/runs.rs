@@ -1390,3 +1390,170 @@ fn async_functions_fail_and_are_limited() {
     );
     assert!(matches!(ran, Err(ScriptError::Stopped { .. })), "{ran:?}");
 }
+
+#[test]
+fn tagged_templates_call_their_tag() {
+    check(&[
+        (
+            "const tag = (s, ...v) => [s.join('|'), s.raw.join('|'), v.join()];
+             tag`a${1}b\\n${2}`",
+            "[ 'a|b\\n|', 'a|b\\\\n|', '1,2' ]",
+        ),
+        (
+            "const tag = s => [s[0], s.raw[0], s.length]; tag`\\u{61}\\x62`",
+            "[ 'ab', '\\\\u{61}\\\\x62', 1 ]",
+        ),
+        // Only a tag may be given an escape that stands for nothing.
+        (
+            "const tag = s => [s[0], s.raw[0], s[1]]; tag`\\01\\u{${0}ok`",
+            "[ undefined, '\\\\01\\\\u{', 'ok' ]",
+        ),
+        // One array for each place, frozen.
+        (
+            "const tag = s => s; const at = () => tag`x`;
+             [at() === at(), at() === tag`x`, Object.isFrozen(at()), Object.isFrozen(at().raw)]",
+            "[ true, false, true, true ]",
+        ),
+        (
+            "const o = { name: 'o', tag(s) { return this.name + s[0] } };
+             [o.tag`!`, o['tag']`?`, o.tag``.length]",
+            "[ 'o!', 'o?', 1 ]",
+        ),
+        (
+            "const make = x => s => x + s[0]; [make('a')`b`, make`x``y`]",
+            "[ 'ab', 'xy' ]",
+        ),
+        (
+            "[String.raw`a\\tb${1}c`, String.raw({ raw: 'abc' }, 1, 2, 3), String.raw({ raw: [] })]",
+            "[ 'a\\\\tb1c', 'a1b2c', '' ]",
+        ),
+        (
+            "class P { s(x) { return x[0] } } class C extends P { m() { return super.s`up` } }
+             new C().m()",
+            "'up'",
+        ),
+    ]);
+    later(&[(
+        "const tag = (s, v) => s[0] + v;
+         (async () => out.push(tag`n=${await 5}`, (await tag)`m=${1}`))();",
+        "[ 'n=5', 'm=1' ]",
+    )]);
+    throws(&[(
+        "({}).none``",
+        "TypeError: this value.none is not a function",
+    )]);
+    for source in ["`\\01`", "`\\u{`", "a?.b`x`", "`${1}\\x`"] {
+        assert!(
+            matches!(Realm::new().run(source), Err(ScriptError::Syntax(_))),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn private_names_are_for_their_class_alone() {
+    check(&[
+        (
+            "class C { #n = 1; static #made = 0; #twice() { return this.#n * 2 }
+               add(x) { this.#n += x; this.#n++; return this }
+               get doubled() { return this.#twice() } }
+             const c = new C().add(3);
+             [c.doubled, Object.keys(c).length, c['#n'], JSON.stringify(c), c]",
+            "[ 10, 0, undefined, '{}', C {} ]",
+        ),
+        (
+            "class C { #v = 0; get #x() { return this.#v } set #x(to) { this.#v = to + 1 }
+               go() { this.#x = 4; this.#x += 1; [this.#x] = [this.#x]; return this.#x } }
+             new C().go()",
+            "8",
+        ),
+        (
+            "class C { static #count = 0; static #next() { return ++C.#count }
+               static take() { return [this.#next(), this.#next()] } }
+             C.take()",
+            "[ 1, 2 ]",
+        ),
+        (
+            "class C { #x; static has(o) { return #x in o } }
+             [C.has(new C()), C.has({}), C.has(C)]",
+            "[ true, false, false ]",
+        ),
+        // The same name in two classes, or one made twice, is two names.
+        (
+            "const make = () => class { #x = 1; read(o) { return o?.#x } };
+             const A = make(), B = make(), a = new A();
+             let other; try { new B().read(a) } catch (e) { other = e.name }
+             [a.read(a), a.read(null), other]",
+            "[ 1, undefined, 'TypeError' ]",
+        ),
+        // Inner classes see the names around them.
+        (
+            "class Outer { #o = 'out';
+               static Inner = class { #i = 'in'; both(x) { return x.#o + this.#i } } }
+             new Outer.Inner().both(new Outer())",
+            "'outin'",
+        ),
+        // What a parent's constructor hands back gets the fields.
+        (
+            "class Back { constructor(o) { return o } }
+             class Mark extends Back { #m = 1; static of(o) { return #m in o ? o.#m : 0 } }
+             const plain = Object.freeze({}); new Mark(plain);
+             let twice; try { new Mark(plain) } catch (e) { twice = e.message }
+             [Mark.of(plain), twice]",
+            "[ 1, 'the object already has these private members' ]",
+        ),
+        (
+            "class C { #a = () => this.#b; #b = 'b'; go() { return this.#a() } } new C().go()",
+            "'b'",
+        ),
+    ]);
+    throws(&[
+        (
+            "class C { #x; static read(o) { return o.#x } } C.read({})",
+            "TypeError: this value has no `#x`: its class did not declare it",
+        ),
+        (
+            "class C { #m() {} set() { this.#m = 1 } } new C().set()",
+            "TypeError: `#m` is a method and cannot be assigned to",
+        ),
+        (
+            "class C { get #g() { return 1 } set() { this.#g = 1 } } new C().set()",
+            "TypeError: `#g` has no setter",
+        ),
+        (
+            "class C { set #s(v) {} get() { return this.#s } } new C().get()",
+            "TypeError: `#s` has no getter",
+        ),
+        (
+            "class C { #x; static t(o) { return #x in o } } C.t(1)",
+            "TypeError: `#x in` needs an object",
+        ),
+    ]);
+    later(&[(
+        "class C { #n = 0; async #get() { return ++this.#n }
+           async run() { this.#n = await this.#get(); this.#n += await 2;
+             return [await this.#get(), #n in await this] } }
+         new C().run().then(v => out.push(...v));",
+        "[ 4, true ]",
+    )]);
+    for source in [
+        "this.#x",
+        "class C { m() { return this.#no } }",
+        "class C { #x; #x }",
+        "class C { #x; #x() {} }",
+        "class C { get #x() {} static set #x(v) {} }",
+        "class C { #constructor() {} }",
+        "class C { #x; m() { delete this.#x } }",
+        "class C { #x; m() { delete this?.#x } }",
+        "class C { # x }",
+        "class C { #x; m() { return super.#x } }",
+        "({ #x: 1 })",
+        "class C { #x; m(o) { return 1 + #x in o } }",
+        "class C extends D.#x { #x }",
+    ] {
+        assert!(
+            matches!(Realm::new().run(source), Err(ScriptError::Syntax(_))),
+            "{source}"
+        );
+    }
+}

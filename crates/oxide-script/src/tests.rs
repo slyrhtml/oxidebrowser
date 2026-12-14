@@ -34,6 +34,7 @@ fn show(e: &Expr) -> String {
             let written = |key: &Key| match key {
                 Key::Fixed(t) => string(t),
                 Key::Computed(e) => format!("[{}]", show(e)),
+                Key::Private(name) => name.to_string(),
             };
             let one = |p: &Property| match p {
                 Property::Spread(value) => format!("...{}", show(value)),
@@ -66,6 +67,11 @@ fn show(e: &Expr) -> String {
         Expr::Await(value) => format!("(await {})", show(value)),
         Expr::Import(address) => format!("(import {})", show(address)),
         Expr::ImportMeta => "import.meta".to_owned(),
+        Expr::PrivateIn { name, object } => format!("({name} in {})", show(object)),
+        Expr::TaggedTemplate { tag, values, .. } => {
+            let values: Vec<String> = values.iter().map(show).collect();
+            format!("(tag {} {})", show(tag), values.join(" "))
+        }
         Expr::Update {
             increment,
             prefix,
@@ -114,6 +120,7 @@ fn show(e: &Expr) -> String {
                     format!("{}{dot}{}", show(object), String::from_utf16_lossy(n))
                 }
                 MemberKey::Computed(e) => format!("{}{dot}[{}]", show(object), show(e)),
+                MemberKey::Private(n) => format!("{}{dot}.{n}", show(object)),
             }
         }
         Expr::OptionalChain(inner) => format!("(chain {})", show(inner)),
@@ -122,6 +129,7 @@ fn show(e: &Expr) -> String {
         Expr::SuperMember(key) => match key {
             MemberKey::Name(n) => format!("super.{}", String::from_utf16_lossy(n)),
             MemberKey::Computed(e) => format!("super.[{}]", show(e)),
+            MemberKey::Private(n) => format!("super.{n}"),
         },
         Expr::Destructure {
             pattern: into,
@@ -141,6 +149,7 @@ fn class(c: &Class) -> String {
         let key = match &m.key {
             Key::Fixed(key) => String::from_utf16_lossy(key),
             Key::Computed(key) => format!("[{}]", show(key)),
+            Key::Private(name) => name.to_string(),
         };
         let fixed = if m.is_static { "static " } else { "" };
         let (kind, function) = match &m.kind {
@@ -175,6 +184,7 @@ fn pattern(p: &Pattern) -> String {
             let one = |(key, value): &(Key, Element)| match key {
                 Key::Fixed(key) => format!("{}:{}", String::from_utf16_lossy(key), element(value)),
                 Key::Computed(key) => format!("[{}]:{}", show(key), element(value)),
+                Key::Private(name) => format!("{name}:{}", element(value)),
             };
             let properties: Vec<String> = properties.iter().map(one).collect();
             format!("{{{}{}}}", properties.join(" "), rest(r))
@@ -458,7 +468,6 @@ fn semicolons_can_be_left_out() {
 #[test]
 fn what_is_not_read_yet_says_so() {
     for source in [
-        "class A { #x }",
         "class A { static {} }",
         "({ f() { return super.f() } })",
         "await fetch()",
@@ -470,9 +479,7 @@ fn what_is_not_read_yet_says_so() {
         "function* g() {}",
         "import(a, { with: {} })",
         "with (a) b",
-        "tag`x`",
         "1n",
-        "this.#x",
         "new.target",
     ] {
         match parse(source) {

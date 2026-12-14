@@ -9,12 +9,12 @@ use std::{
 
 use crate::{
     SyntaxError,
-    ast::{Name, Text},
+    ast::{Name, TemplateStrings, Text},
     builtins::{self, JOB_BYTES, Job, Reaction, State},
     eval::{Abort, Eval},
     host::{Host, HostValue},
     modules::{Record, Wanted},
-    value::{Kind, Object, ObjectId, Scope, ScopeId, Slot, Value, lossy, text},
+    value::{Kind, Object, ObjectId, Private, Scope, ScopeId, Slot, Value, lossy, text},
 };
 
 /// The stack a running script is given. The interpreter walks the syntax tree
@@ -252,6 +252,10 @@ pub(crate) struct Interp {
     pub jobs: VecDeque<Job>,
     /// Promises rejected before anything asked how they turned out.
     pub unhandled: Vec<ObjectId>,
+    /// How many private names classes have been given.
+    pub private_names: u32,
+    /// The strings made for each tagged template that has run.
+    pub templates: HashMap<usize, (Arc<TemplateStrings>, ObjectId)>,
     pub modules: Vec<Record>,
     /// Which module each address stands for.
     pub registry: HashMap<Name, usize>,
@@ -311,6 +315,8 @@ impl Interp {
             entries: None,
             jobs: VecDeque::new(),
             unhandled: Vec::new(),
+            private_names: 0,
+            templates: HashMap::new(),
             modules: Vec::new(),
             registry: HashMap::new(),
             imports: Vec::new(),
@@ -416,6 +422,12 @@ impl Interp {
         };
         for object in &self.objects {
             held += OBJECT_BYTES + object.properties.len() * PROPERTY_BYTES;
+            for (_, private) in object.privates.iter().flat_map(|p| p.iter()) {
+                held += PROPERTY_BYTES;
+                if let Private::Field(value) = private {
+                    held += string(value);
+                }
+            }
             for (_, property) in object.properties.iter() {
                 if let Slot::Data(value) = &property.slot {
                     held += string(value);

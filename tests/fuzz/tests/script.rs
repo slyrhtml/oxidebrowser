@@ -34,6 +34,10 @@ const WORDS: &[&str] = &[
     "await ",
     "class ",
     "get ",
+    "set ",
+    "static ",
+    "#x",
+    "tag`",
     "import ",
     "export ",
     "default ",
@@ -111,6 +115,9 @@ class C extends f { static n = 1; [a] = 2; get g() { return super.g } constructo
 const [p, , { q = 1, ...r }, ...s] = (({ t: [u] = [] }) => u)({});
 async function g(v) { try { for (const w of v) await w; return { [await v]: `${await 1}` } } finally { await 0 } }
 g([1, Promise.resolve(2)]).then(async x => (await x)?.y, z => z);
+class P { #x = 1; static #n = 0; #m() { return this?.#x } get #y() { return 2 } set #y(v) {}
+  go(o) { this.#y += this.#m(); [this.#x] = [P.#n++]; return #x in o && tag`\u{${o.#x}}b` } }
+const tag = (s, ...v) => String.raw(s, ...v); tag`a${new P().go(new P())}\1`;
 "#;
 
 #[test]
@@ -340,7 +347,7 @@ fn random_programs_end_without_panicking() {
         let _ = realm.run("var o = {}, a = [3, 1, 2]; function f(x, y) { return x }");
         // One realm for several runs, so that what one breaks the next meets.
         for _ in 0..8 {
-            let source = match random.below(12) {
+            let source = match random.below(13) {
                 0 => format!("o[{}] = {}", value(random, 0), value(random, 0)),
                 1 => format!("a[{}] = {}; a", value(random, 0), value(random, 0)),
                 2 => format!(
@@ -394,6 +401,15 @@ fn random_programs_end_without_panicking() {
                 ),
                 10 => format!(
                     "new Promise({}).then({}); queueMicrotask(async () => {{ await {{ then: {} }} }})",
+                    value(random, 0),
+                    value(random, 0),
+                    value(random, 0)
+                ),
+                11 => format!(
+                    "{{ class P {{ #x = {}; static #y = {}; get #z() {{ return this.#x }} \
+                     m(v) {{ this.#x = v; return [this.#z, #x in v, v.#x, P.#y] }} }} \
+                     new P().m({}); String.raw`a${{{}}}b` }}",
+                    value(random, 0),
                     value(random, 0),
                     value(random, 0),
                     value(random, 0)

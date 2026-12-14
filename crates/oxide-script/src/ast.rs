@@ -266,6 +266,8 @@ pub struct Item {
 pub enum Key {
     Fixed(Text),
     Computed(Box<Expr>),
+    /// `#name`, which only a member of a class has. The `#` is part of it.
+    Private(Name),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -348,6 +350,16 @@ pub enum MemberKey {
     /// `object.name`.
     Name(Text),
     Computed(Box<Expr>),
+    /// `object.#name`, with the `#`.
+    Private(Name),
+}
+
+/// The text of a tagged template: one more than it has values.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TemplateStrings {
+    /// `None` where an escape stands for nothing.
+    pub cooked: Vec<Option<Text>>,
+    pub raw: Vec<Text>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -358,6 +370,18 @@ pub enum Expr {
     Template {
         pieces: Vec<Text>,
         values: Vec<Expr>,
+    },
+    /// `` tag`a${b}c` ``
+    TaggedTemplate {
+        tag: Box<Expr>,
+        /// Shared, and so the same every time this place is run.
+        strings: Arc<TemplateStrings>,
+        values: Vec<Expr>,
+    },
+    /// `#name in object`
+    PrivateIn {
+        name: Name,
+        object: Box<Expr>,
     },
     Boolean(bool),
     Null,

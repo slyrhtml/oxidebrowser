@@ -28,7 +28,8 @@ template literals, default and rest parameters, spread, shorthand and computed
 keys, methods, `**`, `?.`, `??`, the logical assignments, `"use strict"`,
 closures, `this`, prototypes, `new`, `instanceof` and exceptions. Destructuring
 of arrays and objects, with defaults and rest. Classes, with `extends`, `super`,
-getters, setters, public fields and static members. `async` functions, arrows
+getters, setters, public and private fields and methods, static members and
+`#name in`. Tagged templates and `String.raw`. `async` functions, arrows
 and methods, and `await` inside them. Modules: every form of `import` and
 `export` with live bindings and cycles, `import()` and `import.meta.url`.
 
@@ -44,8 +45,7 @@ methods take plain text only.
 
 **Not read at all**, and reported as such: generators, `for await`, `await`
 outside an `async` function (in a module too), import attributes, `with`,
-tagged templates, `BigInt`, private names, `static` blocks, `new.target`,
-escapes in identifiers, `super` in object literals, assigning to `super.name`,
+`BigInt`, `static` blocks, `new.target`, escapes in identifiers, `super` in object literals, assigning to `super.name`,
 and `await` in a pattern, a class's heading or keys, or what `delete` is
 applied to.
 
@@ -66,10 +66,10 @@ objects ends at that limit. Calls nest up to 5,000 deep, fewer through
 built-ins that call back and far fewer through `async` functions: about 900 in a
 debug build.
 
-On 14 December 2026 the parser read 30 of 36 scripts: all 8 popular libraries
-and 22 of 28 scripts from MDN, GitHub, Tailwind, rust-lang.org and Wikipedia,
-some of them modules. Of the other six, two stop at tagged templates, two at
-private names, one at `for await` and one at generators. Those scripts have only
+On 14 December 2026 the parser read 32 of 36 scripts: all 8 popular libraries
+and 24 of 28 scripts from MDN, GitHub, Tailwind, rust-lang.org and Wikipedia,
+some of them modules. Of the other four, two stop at generators, one at
+`for await` and one at `await` outside a function. Those scripts have only
 been read, never run. Test262 has not been run.
 
 ### In a page
