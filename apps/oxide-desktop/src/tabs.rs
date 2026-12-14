@@ -1,5 +1,7 @@
 //! Tabs, per-tab history and address-bar input handling. No UI types here.
 
+use oxide_engine::Url;
+
 pub const NEW_TAB_URL: &str = "about:newtab";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -174,7 +176,12 @@ impl Tabs {
     }
 }
 
-/// Turns what was typed into the address bar into a URL.
+/// Where words typed in the address bar are searched for. This version of the
+/// DuckDuckGo results page works without scripts.
+const SEARCH: &str = "https://html.duckduckgo.com/html/";
+
+/// Turns what was typed into the address bar into a URL: the address itself, a
+/// file path, or else a search for the words.
 pub fn resolve_input(input: &str) -> Result<String, String> {
     let input = input.trim();
     if input.is_empty() {
@@ -199,12 +206,18 @@ pub fn resolve_input(input: &str) -> Result<String, String> {
     }
     let host = input.split(['/', '?', '#']).next().unwrap_or_default();
     let name = host.split(':').next().unwrap_or_default();
-    if !host.contains(char::is_whitespace) && (name == "localhost" || name.contains('.')) {
-        let local = name == "localhost" || name == "127.0.0.1";
+    // An IPv6 address is written in brackets and has no dot.
+    let numbered = host.starts_with('[') && host.contains(']');
+    if !host.contains(char::is_whitespace)
+        && (name == "localhost" || name.contains('.') || numbered)
+    {
+        let local = name == "localhost" || name == "127.0.0.1" || host.starts_with("[::1]");
         let scheme = if local { "http" } else { "https" };
         return Ok(format!("{scheme}://{input}"));
     }
-    Err("Search is not set up yet. Enter a web address or a file path.".to_owned())
+    Url::parse_with_params(SEARCH, [("q", input)])
+        .map(String::from)
+        .map_err(|e| e.to_string())
 }
 
 /// Escapes the characters that would otherwise end or corrupt a URL path.
@@ -272,8 +285,14 @@ mod tests {
         assert_eq!(ok("/tmp/my page#1.html"), "file:///tmp/my%20page%231.html");
         assert_eq!(ok(r"C:\my pages\a.html"), "file:///C:/my%20pages/a.html");
         assert_eq!(ok("about:newtab"), "about:newtab");
-        assert!(resolve_input("rust browsers").is_err());
-        assert!(resolve_input("what is 2.5 plus 1").is_err());
+        assert_eq!(ok("[::1]:8000/x"), "http://[::1]:8000/x");
+        let search = "https://html.duckduckgo.com/html/?q=";
+        assert_eq!(ok("rust browsers"), format!("{search}rust+browsers"));
+        assert_eq!(ok("weather"), format!("{search}weather"));
+        assert_eq!(
+            ok("what is 2.5 + 1 & why?"),
+            format!("{search}what+is+2.5+%2B+1+%26+why%3F")
+        );
         assert!(resolve_input("  ").is_err());
     }
 }

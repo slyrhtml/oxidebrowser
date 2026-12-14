@@ -40,8 +40,12 @@ cargo test --workspace
 JavaScript covers too little of the language and the web's APIs for most sites,
 so it is off unless asked for. There are no cookies (so signing
 in does not work), persistence, find in page, or process isolation. Pages that
-depend on these look wrong or do not work. There is no search engine: type a full address. Some sites refuse
-unfamiliar browsers. See [COMPATIBILITY.md](COMPATIBILITY.md).
+depend on these look wrong or do not work. Some sites refuse unfamiliar browsers. See [COMPATIBILITY.md](COMPATIBILITY.md).
+
+Whatever is typed in the address bar that is not an address or a file path is
+searched for with DuckDuckGo, so those words are sent to DuckDuckGo. Opening a
+result relies on a redirect that needs JavaScript left off, as it is by default:
+Oxide's scripts cannot go to another address.
 
 | Shortcut (Cmd on macOS, Ctrl elsewhere) | Action |
 |---|---|

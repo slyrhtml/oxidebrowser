@@ -30,6 +30,10 @@ never reach privileged browser capabilities.
   saved.
 - Limits on resource size, nesting depth, attributes, selector length, `var()`
   expansion, queued loads, and image count, dimensions and memory.
+- Address-bar input that is not an address or a file path is sent over HTTPS to
+  DuckDuckGo as a search. Nothing is sent while typing, only on Enter. This
+  includes a mistyped address with no dot in it, and anything pasted there by
+  mistake. There is no setting to turn it off yet.
 - Pages run no scripts unless the user turns them on.
 - With scripts on (`--javascript` or the setting), a page's code runs in the
   interpreter, inside the browser process, with no sandbox. It is given its own
