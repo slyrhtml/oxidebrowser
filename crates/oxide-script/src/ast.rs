@@ -180,6 +180,8 @@ pub struct Function {
     pub uses_arguments: bool,
     /// A method of a class, which `new` cannot be used on.
     pub method: bool,
+    /// Written `async`: it gives a promise, and may `await`.
+    pub is_async: bool,
 }
 
 /// `class Name extends Parent { … }`
@@ -388,6 +390,8 @@ pub enum Expr {
         pattern: Box<Pattern>,
         value: Box<Expr>,
     },
+    /// `await value`, in an `async` function.
+    Await(Box<Expr>),
     /// The comma operator.
     Sequence(Vec<Expr>),
 }

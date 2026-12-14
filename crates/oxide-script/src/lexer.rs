@@ -45,6 +45,7 @@ fn continues_name(c: char) -> bool {
     starts_name(c) || c.is_numeric() || matches!(c, '\u{200C}' | '\u{200D}')
 }
 
+#[derive(Clone)]
 pub(crate) struct Lexer<'a> {
     source: &'a str,
     pos: usize,

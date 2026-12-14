@@ -77,6 +77,8 @@ struct Allowed {
     super_member: bool,
     /// `super()`
     super_call: bool,
+    /// Set in an `async` function, where `await` is an operator.
+    awaits: bool,
 }
 
 /// What has been seen of the function, or script, being read.
@@ -134,6 +136,7 @@ fn program(source: &str) -> Result<Program, SyntaxError> {
         facts: Facts::default(),
         covers: Vec::new(),
         method: None,
+        awaited: 0,
     };
     let mut body = Vec::new();
     let mut prologue = true;
@@ -171,6 +174,9 @@ struct Parser<'a> {
     /// Set just before reading a method of a class: whether it may call
     /// `super()`.
     method: Option<bool>,
+    /// How many `await`s have been read, to tell whether one was in a part
+    /// that cannot hold them.
+    awaited: u32,
 }
 
 fn text(name: &str) -> Text {
@@ -208,6 +214,7 @@ fn default_constructor(derived: bool) -> Arc<Function> {
         strict: true,
         uses_arguments: false,
         method: true,
+        is_async: false,
     })
 }
 
@@ -377,6 +384,7 @@ impl Parser<'_> {
     /// The current word, if it can name a variable.
     fn identifier(&self) -> Option<Name> {
         match &self.current.token {
+            Token::Name(word) if self.allowed.awaits && &**word == "await" => None,
             Token::Name(word) if !RESERVED.contains(&&**word) => Some(word.clone()),
             _ => None,
         }
@@ -385,7 +393,9 @@ impl Parser<'_> {
     /// Reads the name, or the pattern of names, that something is declared by.
     fn pattern(&mut self) -> Parsed<Pattern> {
         if self.is("{") || self.is("[") {
+            let before = self.awaited;
             let written = self.primary()?;
+            self.no_await_since(before, "`await` in a pattern is")?;
             return self.pattern_of(written, true);
         }
         Ok(Pattern::Name(self.binding()?))
@@ -524,6 +534,20 @@ impl Parser<'_> {
         Ok(parsed)
     }
 
+    fn no_await_since(&self, before: u32, what: &str) -> Parsed<()> {
+        if self.awaited == before {
+            Ok(())
+        } else {
+            self.unsupported(what)
+        }
+    }
+
+    /// Whether `function` is next, on the same line.
+    fn before_function(&self) -> Parsed<bool> {
+        let next = self.lexer.clone().next()?;
+        Ok(!next.newline_before && matches!(&next.token, Token::Name(w) if &**w == "function"))
+    }
+
     fn statement(&mut self) -> Parsed<Stmt> {
         self.nested(|parser| {
             let line = parser.current.line;
@@ -553,14 +577,10 @@ impl Parser<'_> {
                 self.semicolon()?;
                 Ok(StmtKind::Declare(kind, declarators))
             }
-            Some("function") => {
+            Some("function") => self.function_statement(false),
+            Some("async") if self.before_function()? => {
                 self.advance()?;
-                if self.is("*") {
-                    return self.unsupported("generators are");
-                }
-                let name = self.binding()?;
-                let function = self.function(Some(name))?;
-                Ok(StmtKind::Function(function))
+                self.function_statement(true)
             }
             Some("if") => {
                 self.advance()?;
@@ -640,6 +660,17 @@ impl Parser<'_> {
                 Ok(StmtKind::Expr(value))
             }
         }
+    }
+
+    /// From `function`, where it declares something.
+    fn function_statement(&mut self, is_async: bool) -> Parsed<StmtKind> {
+        self.advance()?;
+        if self.is("*") {
+            return self.unsupported("generators are");
+        }
+        let name = self.binding()?;
+        let function = self.function(Some(name), is_async)?;
+        Ok(StmtKind::Function(function))
     }
 
     /// What follows `label:`. `before` counts the labels already on it.
@@ -751,6 +782,7 @@ impl Parser<'_> {
             return self.for_rest(None);
         }
         let line = self.current.line;
+        let before = self.awaited;
         self.allowed.no_in = true;
         // With the one thing a `for … of` would give its values to.
         let (init, declared, only) = if matches!(self.word(), Some("var" | "let" | "const")) {
@@ -773,6 +805,7 @@ impl Parser<'_> {
                 Some(Err(written)) => self.pattern_of(written, false)?,
                 None => return self.fail("this loop needs one thing to assign to"),
             };
+            self.no_await_since(before, "`await` in what a loop assigns to is")?;
             self.advance()?;
             let object = if of {
                 self.assignment()?
@@ -879,9 +912,13 @@ impl Parser<'_> {
     }
 
     /// Parameters and body, after `function` and the name.
-    fn function(&mut self, name: Option<Name>) -> Parsed<Arc<Function>> {
+    fn function(&mut self, name: Option<Name>, is_async: bool) -> Parsed<Arc<Function>> {
         let method = self.method.take();
+        // What a function waits for is its own affair.
+        let awaited = self.awaited;
         let outside = self.enter_function();
+        // Parameters cannot wait, whatever is around the function.
+        let around = std::mem::replace(&mut self.allowed.awaits, false);
         self.expect("(")?;
         let mut parameters = Vec::new();
         let mut rest = None;
@@ -902,9 +939,11 @@ impl Parser<'_> {
             }
         }
         self.expect(")")?;
+        self.allowed.awaits = around;
         let supers = (method.is_some(), method == Some(true));
-        let body = self.function_body(supers)?;
+        let body = self.function_body(supers, is_async)?;
         let inside = self.leave_function(outside);
+        self.awaited = awaited;
         Ok(Arc::new(Function {
             name,
             parameters,
@@ -915,6 +954,7 @@ impl Parser<'_> {
             strict: inside.strict,
             uses_arguments: inside.arguments,
             method: method.is_some(),
+            is_async,
         }))
     }
 
@@ -922,6 +962,7 @@ impl Parser<'_> {
     fn class(&mut self, name: Option<Name>) -> Parsed<Arc<Class>> {
         // Everything in a class is strict.
         let strict = std::mem::replace(&mut self.facts.strict, true);
+        let before = self.awaited;
         let parent = if self.eat_word("extends")? {
             Some(self.nested(|parser| parser.postfix(None))?)
         } else {
@@ -936,6 +977,7 @@ impl Parser<'_> {
             }
             self.class_member(parent.is_some(), &mut constructor, &mut members)?;
         }
+        self.no_await_since(before, "`await` in the head or keys of a class is")?;
         self.facts.strict = strict;
         let constructor = constructor.unwrap_or_else(|| default_constructor(parent.is_some()));
         Ok(Arc::new(Class {
@@ -969,13 +1011,15 @@ impl Parser<'_> {
             key = self.member_key()?;
         }
         let mut accessor = None;
+        let mut is_async = false;
         match word.as_deref() {
             Some(word @ ("get" | "set")) if !self.ends_member_name() => {
                 accessor = Some(word == "set");
                 key = self.member_key()?;
             }
-            Some("async") if !self.ends_member_name() => {
-                return self.unsupported("`async` methods are");
+            Some("async") if !self.ends_member_name() && !self.current.newline_before => {
+                is_async = true;
+                key = self.member_key()?;
             }
             _ => {}
         }
@@ -983,18 +1027,18 @@ impl Parser<'_> {
         let is_constructor = !is_static && named("constructor");
         if self.is("(") {
             if is_constructor {
-                if accessor.is_some() || constructor.is_some() {
+                if accessor.is_some() || is_async || constructor.is_some() {
                     return self.fail("a class has one constructor, which is a method");
                 }
                 self.method = Some(derived);
-                *constructor = Some(self.function(None)?);
+                *constructor = Some(self.function(None, false)?);
                 return Ok(());
             }
             if is_static && named("prototype") {
                 return self.fail("a static member cannot be called `prototype`");
             }
             self.method = Some(false);
-            let function = self.function(None)?;
+            let function = self.function(None, is_async)?;
             let kind = match accessor {
                 None => MemberKind::Method(function),
                 Some(set) => {
@@ -1015,7 +1059,7 @@ impl Parser<'_> {
             });
             return Ok(());
         }
-        if accessor.is_some() || named("constructor") {
+        if accessor.is_some() || is_async || named("constructor") {
             return self.fail("expected `(`");
         }
         let kind = MemberKind::Field(self.field()?);
@@ -1067,6 +1111,7 @@ impl Parser<'_> {
             strict: true,
             uses_arguments: false,
             method: true,
+            is_async: false,
         }))
     }
 
@@ -1082,7 +1127,9 @@ impl Parser<'_> {
                 return Ok(Expr::SuperMember(MemberKey::Name(text(&name))));
             }
             if self.eat("[")? {
+                let before = self.awaited;
                 let key = self.bracketed(Self::expression)?;
+                self.no_await_since(before, "`await` in the key of `super[…]` is")?;
                 self.expect("]")?;
                 return Ok(Expr::SuperMember(MemberKey::Computed(Box::new(key))));
             }
@@ -1104,11 +1151,16 @@ impl Parser<'_> {
         std::mem::replace(&mut self.facts, outside)
     }
 
-    fn function_body(&mut self, (super_member, super_call): (bool, bool)) -> Parsed<Vec<Stmt>> {
+    fn function_body(
+        &mut self,
+        (super_member, super_call): (bool, bool),
+        awaits: bool,
+    ) -> Parsed<Vec<Stmt>> {
         let inside = Allowed {
             in_function: true,
             super_member,
             super_call,
+            awaits,
             ..Allowed::default()
         };
         let outside = std::mem::replace(&mut self.allowed, inside);
@@ -1131,16 +1183,23 @@ impl Parser<'_> {
     }
 
     /// An arrow function, from its `=>`.
-    fn arrow(&mut self, parameters: Vec<Element>, rest: Option<Pattern>) -> Parsed<Expr> {
+    fn arrow(
+        &mut self,
+        parameters: Vec<Element>,
+        rest: Option<Pattern>,
+        is_async: bool,
+    ) -> Parsed<Expr> {
+        let awaited = self.awaited;
         let outside = self.enter_function();
         self.expect("=>")?;
         let body = if self.is("{") {
-            self.function_body((self.allowed.super_member, false))?
+            self.function_body((self.allowed.super_member, false), is_async)?
         } else {
             let line = self.current.line;
             let around = self.allowed;
             self.allowed.in_function = true;
             self.allowed.super_call = false;
+            self.allowed.awaits = is_async;
             let value = self.assignment()?;
             self.allowed = around;
             vec![Stmt {
@@ -1149,6 +1208,7 @@ impl Parser<'_> {
             }]
         };
         let inside = self.leave_function(outside);
+        self.awaited = awaited;
         // An arrow's `arguments` are those of what is around it.
         self.facts.arguments |= inside.arguments;
         Ok(Expr::Function(Arc::new(Function {
@@ -1161,6 +1221,7 @@ impl Parser<'_> {
             strict: inside.strict,
             uses_arguments: false,
             method: false,
+            is_async,
         })))
     }
 
@@ -1183,6 +1244,7 @@ impl Parser<'_> {
     fn assignment_inner(&mut self) -> Parsed<Expr> {
         // Arrow functions can only start an expression, so they are looked for
         // here. What turns out not to be one is handed on as its first part.
+        let before = self.awaited;
         let first = if self.is("(") {
             match self.opened()? {
                 Opened::Arrow(arrow) => return Ok(arrow),
@@ -1196,24 +1258,43 @@ impl Parser<'_> {
                     pattern: Pattern::Name(name),
                     default: None,
                 };
-                return self.arrow(vec![parameter], None);
+                return self.arrow(vec![parameter], None, false);
             }
             let operand = matches!(
                 self.current.token,
                 Token::Name(_) | Token::Number(_) | Token::String(_)
             ) && !matches!(self.word(), Some("in" | "instanceof" | "of"));
-            if same_line && operand && matches!(&*name, "async" | "await" | "yield") {
-                return self.unsupported("`async`, `await` and generators are");
+            if same_line && &*name == "async" && self.word() == Some("function") {
+                Some(self.function_expression(true)?)
+            } else if same_line && operand && &*name == "async" && self.identifier().is_some() {
+                // `async x => …`
+                let parameter = Element {
+                    pattern: Pattern::Name(self.binding()?),
+                    default: None,
+                };
+                if !self.is("=>") || self.current.newline_before {
+                    return self.fail("expected `=>`");
+                }
+                return self.arrow(vec![parameter], None, true);
+            } else if same_line && operand && matches!(&*name, "await" | "yield") {
+                return self.unsupported("generators, and `await` outside `async` functions, are");
+            } else {
+                Some(Expr::Name(name))
             }
-            Some(Expr::Name(name))
         } else {
             None
         };
         let left = self.conditional(first)?;
         if self.is("=>") {
-            return match &left {
-                Expr::Call { callee, .. } if **callee == Expr::Name("async".into()) => {
-                    self.unsupported("`async` functions are")
+            // `async (…) =>` has been read as a call of something `async`.
+            return match left {
+                Expr::Call {
+                    callee,
+                    arguments,
+                    optional: false,
+                } if *callee == Expr::Name("async".into()) && !self.current.newline_before => {
+                    self.no_await_since(before, "`await` in parameters is")?;
+                    self.async_arrow(arguments)
                 }
                 _ => self.unexpected(),
             };
@@ -1228,6 +1309,7 @@ impl Parser<'_> {
             if !matches!(left, Expr::Array(_) | Expr::Object(_)) || op != AssignOp::Set {
                 return self.fail("this cannot be assigned to");
             }
+            self.no_await_since(before, "`await` in a pattern is")?;
             self.advance()?;
             let pattern = self.pattern_of(left, false)?;
             let value = self.assignment()?;
@@ -1245,6 +1327,26 @@ impl Parser<'_> {
         })
     }
 
+    /// An `async` arrow, from its `=>`, with what was read as arguments.
+    fn async_arrow(&mut self, mut arguments: Vec<Item>) -> Parsed<Expr> {
+        let rest = match arguments.pop() {
+            Some(Item {
+                value,
+                spread: true,
+            }) => Some(self.pattern_of(value, true)?),
+            other => {
+                arguments.extend(other);
+                None
+            }
+        };
+        if arguments.iter().any(|item| item.spread) {
+            return self.fail("a rest parameter comes last");
+        }
+        let items = arguments.into_iter().map(|item| item.value).collect();
+        let parameters = self.parameters(items)?;
+        self.arrow(parameters, rest, true)
+    }
+
     /// A `(` that starts an expression: parameters of an arrow, or a value.
     fn opened(&mut self) -> Parsed<Opened> {
         self.expect("(")?;
@@ -1257,7 +1359,7 @@ impl Parser<'_> {
                 self.expect(")")?;
                 self.allowed.no_in = no_in;
                 let parameters = self.parameters(items)?;
-                return Ok(Opened::Arrow(self.arrow(parameters, Some(rest))?));
+                return Ok(Opened::Arrow(self.arrow(parameters, Some(rest), false)?));
             }
             items.push(self.assignment()?);
             if !self.eat(",")? {
@@ -1269,7 +1371,7 @@ impl Parser<'_> {
         self.allowed.no_in = no_in;
         if self.is("=>") && !self.current.newline_before {
             let parameters = self.parameters(items)?;
-            return Ok(Opened::Arrow(self.arrow(parameters, None)?));
+            return Ok(Opened::Arrow(self.arrow(parameters, None, false)?));
         }
         if trailing || items.is_empty() {
             return self.fail("expected `=>`");
@@ -1359,6 +1461,15 @@ impl Parser<'_> {
 
     fn unary(&mut self, first: Option<Expr>) -> Parsed<Expr> {
         if first.is_none() {
+            if self.allowed.awaits && self.word() == Some("await") {
+                self.advance()?;
+                let value = self.nested(|parser| parser.unary(None))?;
+                if self.is("**") {
+                    return self.fail("put brackets around one side of `**`");
+                }
+                self.awaited += 1;
+                return Ok(Expr::Await(Box::new(value)));
+            }
             let op = match &self.current.token {
                 Token::Punct("-") => Some(UnaryOp::Minus),
                 Token::Punct("+") => Some(UnaryOp::Plus),
@@ -1374,7 +1485,11 @@ impl Parser<'_> {
             };
             if let Some(op) = op {
                 self.advance()?;
+                let before = self.awaited;
                 let value = self.nested(|parser| parser.unary(None))?;
+                if op == UnaryOp::Delete {
+                    self.no_await_since(before, "`await` in what is deleted is")?;
+                }
                 if self.is("**") {
                     return self.fail("put brackets around one side of `**`");
                 }
@@ -1538,7 +1653,7 @@ impl Parser<'_> {
                 "false" => Expr::Boolean(false),
                 "null" => Expr::Null,
                 "this" => Expr::This,
-                "function" => return self.function_expression(),
+                "function" => return self.function_expression(false),
                 "class" => return self.class_expression(),
                 "super" => return self.super_expression(),
                 "import" => return self.unsupported("modules are"),
@@ -1551,7 +1666,7 @@ impl Parser<'_> {
         Ok(value)
     }
 
-    fn function_expression(&mut self) -> Parsed<Expr> {
+    fn function_expression(&mut self, is_async: bool) -> Parsed<Expr> {
         self.advance()?;
         if self.is("*") {
             return self.unsupported("generators are");
@@ -1560,7 +1675,7 @@ impl Parser<'_> {
         if name.is_some() {
             self.advance()?;
         }
-        Ok(Expr::Function(self.function(name)?))
+        Ok(Expr::Function(self.function(name, is_async)?))
     }
 
     fn class_expression(&mut self) -> Parsed<Expr> {
@@ -1666,20 +1781,27 @@ impl Parser<'_> {
             Some(word @ ("get" | "set")) if another_key => {
                 let set = word == "set";
                 key = self.key()?.0;
-                let function = self.function(None)?;
+                let function = self.function(None, false)?;
                 let wanted = usize::from(set);
                 if function.parameters.len() != wanted || function.rest.is_some() {
                     return self.fail("a getter takes no parameter and a setter one");
                 }
                 return Ok(Property::Accessor { key, set, function });
             }
-            Some("async") if another_key => return self.unsupported("`async` methods are"),
+            Some("async") if another_key && !self.current.newline_before => {
+                key = self.key()?.0;
+                if !self.is("(") {
+                    return self.unexpected();
+                }
+                let value = Expr::Function(self.function(None, true)?);
+                return Ok(Property::Pair { key, value });
+            }
             _ => {}
         }
         let value = if self.eat(":")? {
             self.assignment()?
         } else if self.is("(") {
-            Expr::Function(self.function(None)?)
+            Expr::Function(self.function(None, false)?)
         } else if let Some(name) = shorthand.clone()
             && self.is("=")
         {

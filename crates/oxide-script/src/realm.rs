@@ -10,7 +10,7 @@ use std::{
 use crate::{
     SyntaxError,
     ast::{Name, Text},
-    builtins::{self, JOB_BYTES, Job, State},
+    builtins::{self, JOB_BYTES, Job, Reaction, State},
     eval::{Abort, Eval},
     host::{Host, HostValue},
     value::{Kind, Object, ObjectId, Scope, ScopeId, Slot, Value, lossy, text},
@@ -262,11 +262,13 @@ const PROPERTY_BYTES: usize = 80;
 const ELEMENT_BYTES: usize = 24;
 
 impl Interp {
-    fn new(limits: Limits) -> Interp {
+    /// A realm with nothing in it. It costs nothing to make, and stands in for
+    /// one that has been lent to a waiting function.
+    pub(crate) fn blank(limits: Limits) -> Interp {
         let none = ObjectId(0);
-        let mut interp = Interp {
+        Interp {
             objects: Vec::new(),
-            scopes: vec![Scope::new(None)],
+            scopes: Vec::new(),
             free_scopes: Vec::new(),
             global: none,
             protos: Protos {
@@ -292,17 +294,23 @@ impl Interp {
             line: 1,
             console: Box::new(|_, _| {}),
             joining: Vec::new(),
-            random: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(1, |time| time.as_nanos() as u64)
-                | 1,
+            random: 1,
             last: Value::Undefined,
             keys: HashMap::new(),
             host: None,
             entries: None,
             jobs: VecDeque::new(),
             unhandled: Vec::new(),
-        };
+        }
+    }
+
+    fn new(limits: Limits) -> Interp {
+        let mut interp = Interp::blank(limits);
+        interp.scopes.push(Scope::new(None));
+        interp.random = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |time| time.as_nanos() as u64)
+            | 1;
         builtins::install(&mut interp);
         interp
     }
@@ -403,7 +411,9 @@ impl Interp {
                     held += elements.iter().flatten().map(&mut string).sum::<usize>();
                 }
                 Kind::Promise(data) => match &data.state {
-                    State::Pending(reactions) => held += reactions.len() * JOB_BYTES,
+                    State::Pending(reactions) => {
+                        held += reactions.iter().map(Reaction::bytes).sum::<usize>();
+                    }
                     State::Fulfilled(value) | State::Rejected(value) => held += string(value),
                 },
                 _ => {}

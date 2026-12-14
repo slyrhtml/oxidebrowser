@@ -1178,3 +1178,205 @@ fn endless_jobs_are_stopped() {
         assert_eq!(realm.run("1").as_deref(), Ok("1"));
     }
 }
+
+#[test]
+fn async_functions_wait() {
+    later(&[
+        (
+            "async function f(n) { out.push(n); const v = await (n + 1); out.push(v); return v + 1 }
+             f(1).then(v => out.push(v)); out.push('after')",
+            "[ 1, 'after', 2, 3 ]",
+        ),
+        // Two that wait take turns.
+        (
+            "async function f(name) { for (let i = 0; i < 3; i++) out.push(name + await i) }
+             f('a'); f('b')",
+            "[ 'a0', 'b0', 'a1', 'b1', 'a2', 'b2' ]",
+        ),
+        // Arrows, methods, class methods, `super` and parameters.
+        (
+            "const arrow = async x => await x * 2;
+             const o = { n: 5, async m() { return this.n + await arrow(1) } };
+             class C {
+                 async it() { return await this.me() }
+                 async me() { return 'me' }
+                 static async s() { return await 's' }
+             }
+             class D extends C { async me() { return 'sub ' + await super.me() } }
+             const add = async (a, b = 2, ...rest) => a + b + rest.length;
+             o.m().then(v => out.push('o ' + v));
+             C.s().then(v => out.push(v));
+             new D().it().then(v => out.push(v));
+             add(1).then(v => out.push('add ' + v));
+             (async function () { out.push(await new Promise(r => queueMicrotask(() => r('made')))) })()",
+            "[ 'add 3', 's', 'made', 'o 7', 'sub me' ]",
+        ),
+    ]);
+}
+
+#[test]
+fn await_works_wherever_an_expression_does() {
+    let run = |body: &str, expected: &str| {
+        let source = format!(
+            "const p = v => Promise.resolve(v);
+             (async () => {{ {body} }})().then(v => out.push(v), e => out.push('threw', e))"
+        );
+        later(&[(&source, expected)]);
+    };
+    run(
+        "return [await p(1), ...await p([2, 3]), -await p(4), typeof await p('')]",
+        "[ [ 1, 2, 3, -4, 'string' ] ]",
+    );
+    run("return `a${await p(1)}b${await p(2)}`", "[ 'a1b2' ]");
+    run(
+        "const k = 'key'; return { [await p(k)]: await p(1), ...await p({ z: 2 }) }",
+        "[ { key: 1, z: 2 } ]",
+    );
+    run(
+        "let o = { n: 1 }; o.n += await p(2); (await p(o)).n++; o[await p('m')] = await p(o.n); o.x ??= await p(9); return o",
+        "[ { n: 4, m: 4, x: 9 } ]",
+    );
+    run(
+        "return [await p(0) || await p('or'), await p(1) && await p('and'), await p(null) ?? 3, await p(true) ? await p('yes') : 'no']",
+        "[ [ 'or', 'and', 3, 'yes' ] ]",
+    );
+    run(
+        "const f = await p((a, b) => a + b); const m = await p(Math); return [f(await p(1), await p(2)), m.max(...await p([5, 9])), (await p([1])).length]",
+        "[ [ 3, 9, 1 ] ]",
+    );
+    run(
+        "return new (await p(Array))(await p(2))",
+        "[ [ <2 empty items> ] ]",
+    );
+    run(
+        "const o = await p(null); return [o?.a.b, o?.[await p('x')], (await p({ f: null })).f?.()]",
+        "[ [ undefined, undefined, undefined ] ]",
+    );
+    run(
+        "let a, b; [a, b] = await p([1, 2]); const { c, ...d } = await p({ c: 3, e: 4 }); return [a, b, c, d]",
+        "[ [ 1, 2, 3, { e: 4 } ] ]",
+    );
+    run("return (await p(1), await p(2))", "[ 2 ]");
+    run(
+        "if (await p(false)) return 'no'; else if (await p(true)) { let q = await p('if'); return q }",
+        "[ 'if' ]",
+    );
+    run(
+        "let i = 0; while (await p(i < 3)) i++; do i++; while (await p(i < 6)); return i",
+        "[ 6 ]",
+    );
+    run(
+        "const made = []; for (let i = await p(0); i < await p(3); i = await p(i + 1)) made.push(() => i); return made.map(f => f())",
+        "[ [ 0, 1, 2 ] ]",
+    );
+    run(
+        "let s = ''; for (const c of await p('ab')) s += await p(c); for (const k in await p({ x: 1, y: 2 })) s += await p(k); return s",
+        "[ 'abxy' ]",
+    );
+    run(
+        "let s = 0; outer: for (const a of [1, 2, 3]) { for (;;) { if (await p(a) === 2) continue outer; if (a === 3) break outer; break } s += a } return s",
+        "[ 1 ]",
+    );
+    run(
+        "switch (await p(2)) { case await p(1): return 'one'; case 2: const t = await p('two'); return t; default: return 'other' }",
+        "[ 'two' ]",
+    );
+    run(
+        "const seen = []; try { seen.push(await p(1)); await Promise.reject('bad') } catch (e) { seen.push(await p(e)) } finally { seen.push(await p('end')) } return seen",
+        "[ [ 1, 'bad', 'end' ] ]",
+    );
+    run(
+        "try { return await p('kept') } finally { await p() }",
+        "[ 'kept' ]",
+    );
+    run(
+        "try { await p() } finally { return 'finally wins' }",
+        "[ 'finally wins' ]",
+    );
+    run("await p(); throw 'late'", "[ 'threw', 'late' ]");
+    run(
+        "await p(); null.x",
+        "[ 'threw', TypeError: cannot read property `x` of null ]",
+    );
+    run(
+        "return await { then(r) { r('thenable') } }",
+        "[ 'thenable' ]",
+    );
+    run(
+        "await { get then() { throw 'getter' } }",
+        "[ 'threw', 'getter' ]",
+    );
+    run("return p('returned')", "[ 'returned' ]");
+}
+
+#[test]
+fn async_functions_fail_and_are_limited() {
+    check(&[
+        (
+            "async function f() {} [f, async () => {}, f()]",
+            "[ [AsyncFunction: f], [AsyncFunction (anonymous)], Promise { undefined } ]",
+        ),
+        (
+            "async function f(a = null.x) {} f().catch(() => {}); 'no throw'",
+            "'no throw'",
+        ),
+        (
+            "async function f() { await 1 } [f(), 'prototype' in f]",
+            "[ Promise { <pending> }, false ]",
+        ),
+        ("let async = 1, await = 2; async + await", "3"),
+        (
+            "function async(a) { return a } [async(1), { async: 2 }.async]",
+            "[ 1, 2 ]",
+        ),
+    ]);
+    throws(&[(
+        "new (async function () {})",
+        "TypeError: this value is not a constructor",
+    )]);
+    // Recursion through `async` calls ends in an error like any other.
+    later(&[(
+        "async function deep(n) { await deep(n + 1) }
+         deep(0).catch(e => out.push(e.name))",
+        "[ 'RangeError' ]",
+    )]);
+    later(&[(
+        "async function down(n) { return n ? 1 + await down(n - 1) : 0 }
+         down(500).then(v => out.push(v))",
+        "[ 500 ]",
+    )]);
+    let limits = Limits {
+        steps: 100_000,
+        ..Limits::default()
+    };
+    for source in [
+        "(async () => { for (;;) await 1 })()",
+        "(async () => { await 1; for (;;) {} })()",
+        "async function f() { for (;;) {} } f()",
+    ] {
+        let mut realm = Realm::with_limits(limits);
+        let ran = realm.run(source);
+        assert!(
+            matches!(ran, Err(ScriptError::Stopped { .. })),
+            "{source}: {ran:?}"
+        );
+        assert_eq!(realm.run("1").as_deref(), Ok("1"));
+    }
+    // One left waiting for ever is dropped with the realm, and many of them
+    // count as memory held.
+    let mut realm = Realm::new();
+    assert!(
+        realm
+            .run("async function f() { await new Promise(() => {}) } f()")
+            .is_ok()
+    );
+    drop(realm);
+    let small = Limits {
+        memory: 4_000_000,
+        ..Limits::default()
+    };
+    let ran = Realm::with_limits(small).run(
+        "const never = new Promise(() => {}); async function f() { await never } for (;;) f()",
+    );
+    assert!(matches!(ran, Err(ScriptError::Stopped { .. })), "{ran:?}");
+}

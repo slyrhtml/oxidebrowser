@@ -1,5 +1,9 @@
 //! Running the syntax tree.
 
+mod suspending;
+
+pub(crate) use suspending::Coroutine;
+
 use std::sync::Arc;
 
 use crate::{
@@ -88,6 +92,12 @@ fn unlabelled(mut statement: &Stmt) -> &Stmt {
         statement = body;
     }
     statement
+}
+
+/// Whether a pair is `__proto__: x`, which sets what is inherited from.
+fn sets_proto(key: &Key, value: &Expr) -> bool {
+    matches!(key, Key::Fixed(k) if **k == *text("__proto__"))
+        && !matches!(value, Expr::Name(name) if &**name == "__proto__")
 }
 
 /// How an expression reads in an error message.
@@ -309,18 +319,26 @@ impl Interp {
                 (Some(expr), _) => Some(self.eval(frame, expr)?),
                 (None, _) => None,
             };
-            match (kind, value) {
-                (DeclKind::Var, Some(value)) => {
-                    self.bind(frame, &declarator.pattern, value, Give::Assign)?;
-                }
-                (DeclKind::Var, None) => {}
-                (_, value) => {
-                    let value = value.unwrap_or(Value::Undefined);
-                    self.bind(frame, &declarator.pattern, value, Give::First)?;
-                }
-            }
+            self.declare_value(frame, kind, &declarator.pattern, value)?;
         }
         Ok(())
+    }
+
+    fn declare_value(
+        &mut self,
+        frame: &mut Frame,
+        kind: DeclKind,
+        pattern: &Pattern,
+        value: Option<Value>,
+    ) -> Eval<()> {
+        match (kind, value) {
+            (DeclKind::Var, Some(value)) => self.bind(frame, pattern, value, Give::Assign),
+            (DeclKind::Var, None) => Ok(()),
+            (_, value) => {
+                let value = value.unwrap_or(Value::Undefined);
+                self.bind(frame, pattern, value, Give::First)
+            }
+        }
     }
 
     #[inline(never)]
@@ -495,24 +513,32 @@ impl Interp {
             if let Some(flow) = after_body(flow, labels) {
                 return Ok(flow);
             }
-            // Functions made in the body keep the values of their own turn.
-            if lexical && self.scope(frame.scope).held {
-                let current = frame.scope;
-                let parent = self.scope(current).parent.unwrap_or(ROOT);
-                let next = self.new_scope(parent);
-                for at in 0..self.scope(current).bindings.len() {
-                    let binding = &self.scope(current).bindings[at];
-                    let (name, value, access) =
-                        (binding.name.clone(), binding.value.clone(), binding.access);
-                    self.scope_mut(next).declare(&name, value, access);
-                }
-                frame.scope = next;
+            if lexical {
+                self.next_turn(frame);
             }
             self.line = line;
             if let Some(update) = update {
                 self.eval(frame, update)?;
             }
         }
+    }
+
+    /// Functions made in the body of a `for` keep the values of their own
+    /// turn: if one was made, the next turn gets a scope of its own.
+    fn next_turn(&mut self, frame: &mut Frame) {
+        if !self.scope(frame.scope).held {
+            return;
+        }
+        let current = frame.scope;
+        let parent = self.scope(current).parent.unwrap_or(ROOT);
+        let next = self.new_scope(parent);
+        for at in 0..self.scope(current).bindings.len() {
+            let binding = &self.scope(current).bindings[at];
+            let (name, value, access) =
+                (binding.name.clone(), binding.value.clone(), binding.access);
+            self.scope_mut(next).declare(&name, value, access);
+        }
+        frame.scope = next;
     }
 
     /// One turn of a `for … in` or `for … of`.
@@ -888,7 +914,8 @@ impl Interp {
             Expr::Class(_)
             | Expr::SuperCall(_)
             | Expr::SuperMember(_)
-            | Expr::Destructure { .. } => self.eval_rare(frame, expr)?,
+            | Expr::Destructure { .. }
+            | Expr::Await(_) => self.eval_rare(frame, expr)?,
             Expr::Unary { op, value } => self.eval_unary(frame, *op, value)?,
             Expr::Update {
                 increment,
@@ -896,11 +923,7 @@ impl Interp {
                 target,
             } => {
                 let reference = self.reference(frame, target)?;
-                let old = self.read(frame, &reference)?;
-                let old = self.to_number(&old)?;
-                let new = if *increment { old + 1.0 } else { old - 1.0 };
-                self.write(frame, &reference, Value::Number(new))?;
-                Value::Number(if *prefix { new } else { old })
+                self.update(frame, &reference, *increment, *prefix)?
             }
             Expr::Binary { op, left, right } => {
                 let left = self.eval(frame, left)?;
@@ -980,6 +1003,8 @@ impl Interp {
                 self.bind(frame, pattern, value.clone(), Give::Assign)?;
                 value
             }
+            // The parser allows none where this is what would run it.
+            Expr::Await(_) => return Err(self.error(Thrown::Syntax, "`await` cannot be here")),
             _ => Value::Undefined,
         })
     }
@@ -1055,38 +1080,14 @@ impl Interp {
             self.charge(80);
             match property {
                 crate::ast::Property::Pair { key, value } => {
-                    // `__proto__: x` sets what is inherited from.
-                    let proto = matches!(key, Key::Fixed(k) if **k == *text("__proto__"))
-                        && !matches!(value, Expr::Name(name) if &**name == "__proto__");
+                    let proto = sets_proto(key, value);
                     let key = self.eval_property_key(frame, key)?;
                     let value = self.eval_named(frame, value, &key)?;
-                    if proto {
-                        match value {
-                            Value::Object(proto) => self.object_mut(id).proto = Some(proto),
-                            Value::Null => self.object_mut(id).proto = None,
-                            _ => {}
-                        }
-                    } else {
-                        self.define(id, key, Property::plain(value));
-                    }
+                    self.define_pair(id, key, value, proto);
                 }
                 crate::ast::Property::Accessor { key, set, function } => {
                     let key = self.eval_property_key(frame, key)?;
-                    let made = self.closure(function, frame.scope, &frame.this, key.clone());
-                    let (mut get, mut setter) = match self.get_own(id, &key).map(|p| p.slot) {
-                        Some(Slot::Accessor { get, set }) => (get, set),
-                        _ => (None, None),
-                    };
-                    if *set {
-                        setter = made.object();
-                    } else {
-                        get = made.object();
-                    }
-                    let property = Property {
-                        slot: Slot::Accessor { get, set: setter },
-                        ..Property::plain(Value::Undefined)
-                    };
-                    self.define(id, key, property);
+                    self.define_accessor(frame, id, key, *set, function);
                 }
                 crate::ast::Property::Spread(expr) => {
                     let value = self.eval(frame, expr)?;
@@ -1099,6 +1100,43 @@ impl Interp {
             }
         }
         Ok(Value::Object(id))
+    }
+
+    fn define_pair(&mut self, id: ObjectId, key: Text, value: Value, proto: bool) {
+        if !proto {
+            self.define(id, key, Property::plain(value));
+            return;
+        }
+        match value {
+            Value::Object(proto) => self.object_mut(id).proto = Some(proto),
+            Value::Null => self.object_mut(id).proto = None,
+            _ => {}
+        }
+    }
+
+    fn define_accessor(
+        &mut self,
+        frame: &Frame,
+        id: ObjectId,
+        key: Text,
+        set: bool,
+        function: &Arc<Function>,
+    ) {
+        let made = self.closure(function, frame.scope, &frame.this, key.clone());
+        let (mut get, mut setter) = match self.get_own(id, &key).map(|p| p.slot) {
+            Some(Slot::Accessor { get, set }) => (get, set),
+            _ => (None, None),
+        };
+        if set {
+            setter = made.object();
+        } else {
+            get = made.object();
+        }
+        let property = Property {
+            slot: Slot::Accessor { get, set: setter },
+            ..Property::plain(Value::Undefined)
+        };
+        self.define(id, key, property);
     }
 
     fn eval_property_key(&mut self, frame: &mut Frame, key: &Key) -> Eval<Text> {
@@ -1358,24 +1396,27 @@ impl Interp {
                 let value = self.eval(frame, value)?;
                 Value::str(self.type_of(&value))
             }
-            UnaryOp::Not => Value::Boolean(!self.eval_truth(frame, value)?),
-            UnaryOp::Void => {
-                self.eval(frame, value)?;
-                Value::Undefined
-            }
-            UnaryOp::Minus => {
+            _ => {
                 let value = self.eval(frame, value)?;
-                Value::Number(-self.to_number(&value)?)
+                self.unary(op, value)?
             }
-            UnaryOp::Plus => {
-                let value = self.eval(frame, value)?;
-                Value::Number(self.to_number(&value)?)
-            }
+        })
+    }
+
+    /// A unary operator on a value already found.
+    fn unary(&mut self, op: UnaryOp, value: Value) -> Eval<Value> {
+        Ok(match op {
+            UnaryOp::Not => Value::Boolean(!crate::ops::truth(&value)),
+            UnaryOp::Void => Value::Undefined,
+            UnaryOp::Minus => Value::Number(-self.to_number(&value)?),
+            UnaryOp::Plus => Value::Number(self.to_number(&value)?),
             UnaryOp::BitNot => {
-                let value = self.eval(frame, value)?;
                 let number = self.to_number(&value)?;
                 Value::Number(f64::from(!crate::ops::to_int32(number)))
             }
+            UnaryOp::TypeOf => Value::str(self.type_of(&value)),
+            // Needs what it is written on, not a value.
+            UnaryOp::Delete => Value::Boolean(true),
         })
     }
 
@@ -1436,6 +1477,20 @@ impl Interp {
             Reference::Name(name) => self.write_name(frame, name, value),
             Reference::Member(base, key) => self.set_member(base, key, value, frame.strict),
         }
+    }
+
+    fn update(
+        &mut self,
+        frame: &Frame,
+        reference: &Reference,
+        increment: bool,
+        prefix: bool,
+    ) -> Eval<Value> {
+        let old = self.read(frame, reference)?;
+        let old = self.to_number(&old)?;
+        let new = if increment { old + 1.0 } else { old - 1.0 };
+        self.write(frame, reference, Value::Number(new))?;
+        Ok(Value::Number(if prefix { new } else { old }))
     }
 
     fn eval_assign(
@@ -1518,7 +1573,8 @@ impl Interp {
         };
         match &self.object(id).kind {
             Kind::Closure(closure) => {
-                !closure.function.arrow && (!closure.function.method || closure.class.is_some())
+                let function = &closure.function;
+                closure.class.is_some() || !function.arrow && !function.method && !function.is_async
             }
             Kind::Native(native) => native.construct.is_some(),
             Kind::Bound(bound) => self.is_constructor(&Value::Object(bound.target)),
@@ -1655,6 +1711,9 @@ impl Interp {
 
     fn call_closure(&mut self, id: ObjectId, this: Value, arguments: &[Value]) -> Eval<Value> {
         let (function, mut frame) = self.open_closure(id, this, None)?;
+        if function.is_async {
+            return self.start_async(function, frame, arguments);
+        }
         let result = self.run_body(&mut frame, &function, arguments);
         self.release(frame.variables.unwrap_or(ROOT));
         result
@@ -1735,6 +1794,19 @@ impl Interp {
         function: &Function,
         arguments: &[Value],
     ) -> Eval<Value> {
+        self.prepare_body(frame, function, arguments)?;
+        match self.exec_list(frame, &function.body)? {
+            Flow::Return(value) => Ok(value),
+            _ => Ok(Value::Undefined),
+        }
+    }
+
+    fn prepare_body(
+        &mut self,
+        frame: &mut Frame,
+        function: &Function,
+        arguments: &[Value],
+    ) -> Eval<()> {
         self.bind_parameters(frame, function, arguments)?;
         for name in &function.vars {
             if self.scope(frame.scope).position(name).is_none() {
@@ -1746,10 +1818,7 @@ impl Interp {
             }
         }
         self.hoist(frame, &function.body);
-        match self.exec_list(frame, &function.body)? {
-            Flow::Return(value) => Ok(value),
-            _ => Ok(Value::Undefined),
-        }
+        Ok(())
     }
 
     fn arguments_object(&mut self, arguments: &[Value]) -> Value {

@@ -497,3 +497,34 @@ fn a_page_can_be_built_from_classes_and_json() {
     page.click_event(Some(first));
     assert_eq!(text(&page, "first"), r#"{"name":"a","count":1}"#);
 }
+
+#[test]
+fn a_page_can_wait_for_promises() {
+    let mut page = run("<p id=out></p><button id=b>go</button><script>
+           const out = document.getElementById('out');
+           const say = word => out.textContent += word + ' ';
+           const pause = ms => new Promise(done => setTimeout(done, ms));
+           (async () => {
+             say('start');
+             await null;
+             say('next');
+             await pause(30);
+             say('later');
+           })();
+           document.getElementById('b').addEventListener('click', async () => {
+             say('clicked');
+             await Promise.resolve();
+             say('after');
+           });
+           say('end');
+         </script>");
+    // What only waited for a job is done by the time the script is.
+    assert_eq!(text(&page, "out"), "start end next ");
+    let button = element(&page, "b");
+    page.click_event(Some(button));
+    assert_eq!(text(&page, "out"), "start end next clicked after ");
+    thread::sleep(Duration::from_millis(40));
+    page.run_timers();
+    assert_eq!(text(&page, "out"), "start end next clicked after later ");
+    assert_eq!(page.notes, Vec::<String>::new());
+}

@@ -101,6 +101,8 @@ function f(a, b = 2, ...c) {
 }
 class C extends f { static n = 1; [a] = 2; get g() { return super.g } constructor() { super(...a) } }
 const [p, , { q = 1, ...r }, ...s] = (({ t: [u] = [] }) => u)({});
+async function g(v) { try { for (const w of v) await w; return { [await v]: `${await 1}` } } finally { await 0 } }
+g([1, Promise.resolve(2)]).then(async x => (await x)?.y, z => z);
 "#;
 
 #[test]
@@ -330,7 +332,7 @@ fn random_programs_end_without_panicking() {
         let _ = realm.run("var o = {}, a = [3, 1, 2]; function f(x, y) { return x }");
         // One realm for several runs, so that what one breaks the next meets.
         for _ in 0..8 {
-            let source = match random.below(9) {
+            let source = match random.below(12) {
                 0 => format!("o[{}] = {}", value(random, 0), value(random, 0)),
                 1 => format!("a[{}] = {}; a", value(random, 0), value(random, 0)),
                 2 => format!(
@@ -362,6 +364,28 @@ fn random_programs_end_without_panicking() {
                     "{{ class B extends ({}) {{ x = {}; static [{}]; m() {{ return super.m }}\
                      constructor() {{ super({}); }} }}; new B().m() }}",
                     random.pick(&["Object", "Array", "Error", "f", "o", "null", "String"]),
+                    value(random, 0),
+                    value(random, 0),
+                    value(random, 0)
+                ),
+                8 => format!(
+                    "(async x => {{ for (const y of [x, await x]) o[await y] = await {}; \
+                     return {} }})({}).then(f, {})",
+                    value(random, 0),
+                    value(random, 0),
+                    value(random, 0),
+                    value(random, 0)
+                ),
+                9 => format!(
+                    "Promise.{}([{}, {}, Promise.reject({})]).then({}).finally(f)",
+                    random.pick(&["all", "allSettled", "any", "race", "resolve"]),
+                    value(random, 0),
+                    value(random, 0),
+                    value(random, 0),
+                    value(random, 0)
+                ),
+                10 => format!(
+                    "new Promise({}).then({}); queueMicrotask(async () => {{ await {{ then: {} }} }})",
                     value(random, 0),
                     value(random, 0),
                     value(random, 0)

@@ -53,11 +53,17 @@ fn show(e: &Expr) -> String {
         Expr::Function(f) => {
             let mut list: Vec<String> = f.parameters.iter().map(element).collect();
             list.extend(f.rest.iter().map(|r| format!("...{}", pattern(r))));
-            let kind = if f.arrow { "=>" } else { "function" };
+            let kind = match (f.is_async, f.arrow) {
+                (false, false) => "function",
+                (false, true) => "=>",
+                (true, false) => "async function",
+                (true, true) => "async=>",
+            };
             let name = f.name.as_deref().unwrap_or("");
             format!("({kind}{name} ({}) {})", list.join(" "), block(&f.body))
         }
         Expr::Unary { op, value } => format!("({op:?} {})", show(value)),
+        Expr::Await(value) => format!("(await {})", show(value)),
         Expr::Update {
             increment,
             prefix,
@@ -451,12 +457,13 @@ fn what_is_not_read_yet_says_so() {
     for source in [
         "class A { #x }",
         "class A { static {} }",
-        "class A { async f() {} }",
         "({ f() { return super.f() } })",
-        "async function f() {}",
-        "async x => x",
-        "async () => 1",
         "await fetch()",
+        "async function f() { for await (x of y) {} }",
+        "async function* f() {}",
+        "async () => { const {a = await 1} = {} }",
+        "async () => { class A extends (await B) {} }",
+        "async () => { class A { [await k]() {} } }",
         "function* g() {}",
         "import x from 'y'",
         "export default 1",

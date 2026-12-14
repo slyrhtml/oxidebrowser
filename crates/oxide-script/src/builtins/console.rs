@@ -119,6 +119,12 @@ impl Interp {
                 }
                 out.push(']');
             }
+            Kind::Closure(closure) if closure.function.is_async => match self.peek(id, "name") {
+                Some(Value::String(name)) if !name.is_empty() => {
+                    let _ = write!(out, "[AsyncFunction: {}]", lossy(&name));
+                }
+                _ => out.push_str("[AsyncFunction (anonymous)]"),
+            },
             Kind::Closure(_) | Kind::Native(_) | Kind::Bound(_) => match self.peek(id, "name") {
                 Some(Value::String(name)) if !name.is_empty() => {
                     let _ = write!(out, "[Function: {}]", lossy(&name));

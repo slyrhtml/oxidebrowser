@@ -27,7 +27,8 @@ template literals, default and rest parameters, spread, shorthand and computed
 keys, methods, `**`, `?.`, `??`, the logical assignments, `"use strict"`,
 closures, `this`, prototypes, `new`, `instanceof` and exceptions. Destructuring
 of arrays and objects, with defaults and rest. Classes, with `extends`, `super`,
-getters, setters, public fields and static members.
+getters, setters, public fields and static members. `async` functions, arrows
+and methods, and `await` inside them.
 
 **Built in.** `Object`, `Function` (`call`, `apply`, `bind`), `Array`, `String`,
 `Number`, `Boolean`, `Math`, `Error` and its four usual kinds, `parseInt`,
@@ -39,10 +40,11 @@ your own, `eval` and the `Function` constructor. Regular expression
 literals are read, but their patterns are not checked and match nothing. String
 methods take plain text only.
 
-**Not read at all**, and reported as such: `async` and `await`, generators,
-modules, `with`, tagged templates, `BigInt`, private names, `static` blocks,
-`new.target`, escapes in identifiers, `super` in object literals and assigning
-to `super.name`.
+**Not read at all**, and reported as such: generators, `for await`, `await`
+outside an `async` function, modules, `with`, tagged templates, `BigInt`, private names, `static` blocks,
+`new.target`, escapes in identifiers, `super` in object literals, assigning to
+`super.name`, and `await` in a pattern, a class's heading or keys, or what
+`delete` is applied to.
 
 **Differs from the standard.** Some errors required before a script runs, such
 as a `let` name declared twice in a function, are not reported. `arguments` does
@@ -58,12 +60,13 @@ makes a plain `Promise`.
 expressions, or when about 256 MB is held. Nothing is garbage collected, so every object a
 script makes is held until the realm is dropped, and a long loop that makes
 objects ends at that limit. Calls nest up to 5,000 deep, fewer through
-built-ins that call back.
+built-ins that call back and far fewer through `async` functions: about 900 in a
+debug build.
 
-On 14 December 2026 the parser read 21 of 36 scripts: all 8 popular libraries
-and 13 of 28 scripts from MDN, GitHub, Tailwind, rust-lang.org and Wikipedia. Of
-the other 15, 10 stop at modules and 5 at `async` or generators. Those scripts
-have only been read, never run. Test262 has not been run.
+On 14 December 2026 the parser read 24 of 36 scripts: all 8 popular libraries
+and 16 of 28 scripts from MDN, GitHub, Tailwind, rust-lang.org and Wikipedia. Of
+the other 12, 10 stop at modules, one at `for await` and one at generators.
+Those scripts have only been read, never run. Test262 has not been run.
 
 ### In a page
 

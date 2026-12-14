@@ -9,7 +9,7 @@ mod object;
 mod promise;
 mod string;
 
-pub(crate) use promise::{JOB_BYTES, Job, PromiseData, State};
+pub(crate) use promise::{JOB_BYTES, Job, PromiseData, Reaction, State};
 
 use crate::{
     ast::Text,

@@ -10,16 +10,16 @@
 //! ES5 with labels, getters and setters, `let` and `const`, arrow functions,
 //! template literals, default and rest parameters, spread, shorthand and
 //! computed object keys, methods, `**`, `?.`, `??`, the logical assignments,
-//! destructuring and classes. Of the standard library there is the everyday
+//! destructuring, classes and `async` functions. Of the standard library there is the everyday
 //! part of `Object`, `Function`, `Array`, `String`, `Number`, `Boolean`,
 //! `Math`, the errors, `JSON`, `Promise`, `queueMicrotask` and `console`.
 //!
-//! Not yet read, and reported as such: `async` and `await`, generators,
-//! modules, `with`, tagged templates, `BigInt`, private names, `static` blocks
-//! and escapes in identifiers. Regular expression literals are read but match
-//! nothing. There is no `Date`, `Map`, `Set`,
-//! `Symbol` or `eval`. Some errors the standard requires before a script runs,
-//! such as declaring a `let` name twice in a function, are not reported.
+//! Not yet read, and reported as such: generators, `for await`, modules,
+//! `with`, tagged templates, `BigInt`, private names, `static` blocks and
+//! escapes in identifiers. Regular expression literals are read but match
+//! nothing. There is no `Date`, `Map`, `Set`, `Symbol` or `eval`. Some errors
+//! the standard requires before a script runs, such as declaring a `let` name
+//! twice in a function, are not reported.
 //!
 //! Scripts are stopped when they run too long or hold too much; see
 //! [`Limits`]. Nothing is collected: what a realm makes, it keeps.

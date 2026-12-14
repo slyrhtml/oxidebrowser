@@ -2,7 +2,7 @@
 
 use super::arg;
 use crate::{
-    eval::{Abort, Eval},
+    eval::{Abort, Coroutine, Eval},
     realm::{Interp, Level},
     value::{Bound, Kind, Native, NativeFn, Object, ObjectId, Property, Value, text},
 };
@@ -23,11 +23,15 @@ pub(crate) enum State {
 
 /// What is to happen when a promise is settled.
 #[derive(Debug)]
-pub(crate) struct Reaction {
-    pub on_fulfilled: Option<Value>,
-    pub on_rejected: Option<Value>,
-    /// The promise that what the handler does settles.
-    pub next: Option<ObjectId>,
+pub(crate) enum Reaction {
+    Then {
+        on_fulfilled: Option<Value>,
+        on_rejected: Option<Value>,
+        /// The promise that what the handler does settles.
+        next: Option<ObjectId>,
+    },
+    /// An `async` function carries on.
+    Resume(Box<Coroutine>),
 }
 
 /// Something waiting for the script that is running to finish.
@@ -50,6 +54,17 @@ pub(crate) enum Job {
 
 /// Rough size of a job or a reaction, for counting what is held.
 pub(crate) const JOB_BYTES: usize = 96;
+/// And of a function that is waiting.
+const WAITING_BYTES: usize = 2048;
+
+impl Reaction {
+    pub fn bytes(&self) -> usize {
+        match self {
+            Reaction::Then { .. } => JOB_BYTES,
+            Reaction::Resume(_) => WAITING_BYTES,
+        }
+    }
+}
 
 pub(super) fn install(interp: &mut Interp) {
     let prototype = interp.plain();
@@ -116,7 +131,7 @@ fn then(interp: &mut Interp, this: Value, arguments: &[Value]) -> Eval<Value> {
     };
     let handler = |interp: &Interp, at| Some(arg(arguments, at)).filter(|v| interp.is_callable(v));
     let next = interp.new_promise();
-    let reaction = Reaction {
+    let reaction = Reaction::Then {
         on_fulfilled: handler(interp, 0),
         on_rejected: handler(interp, 1),
         next: Some(next),
@@ -353,7 +368,7 @@ impl Interp {
 
     /// Has `reaction` happen once `promise` is settled.
     pub(crate) fn react(&mut self, promise: ObjectId, reaction: Reaction) {
-        self.charge(JOB_BYTES);
+        self.charge(reaction.bytes());
         let Kind::Promise(data) = &mut self.object_mut(promise).kind else {
             return;
         };
@@ -420,30 +435,35 @@ impl Interp {
                 reaction,
                 value,
                 rejected,
-            } => {
-                let handler = if rejected {
-                    reaction.on_rejected
-                } else {
-                    reaction.on_fulfilled
-                };
-                let Some(handler) = handler else {
-                    // Passed on as it is.
-                    if let Some(next) = reaction.next {
-                        self.settle(next, value, rejected);
-                    }
-                    return Ok(());
-                };
-                match (
-                    self.call(&handler, Value::Undefined, &[value]),
-                    reaction.next,
-                ) {
-                    (Ok(given), Some(next)) => self.resolve_promise(next, given)?,
-                    (Ok(_), None) => {}
-                    (Err(Abort::Throw(thrown, _)), Some(next)) => self.settle(next, thrown, true),
-                    (Err(Abort::Throw(thrown, _)), None) => self.report(&thrown, ""),
-                    (Err(other), _) => return Err(other),
+            } => match reaction {
+                Reaction::Resume(waiting) => {
+                    let outcome = if rejected { Err(value) } else { Ok(value) };
+                    self.resume(waiting, outcome)?;
                 }
-            }
+                Reaction::Then {
+                    on_fulfilled,
+                    on_rejected,
+                    next,
+                } => {
+                    let handler = if rejected { on_rejected } else { on_fulfilled };
+                    let Some(handler) = handler else {
+                        // Passed on as it is.
+                        if let Some(next) = next {
+                            self.settle(next, value, rejected);
+                        }
+                        return Ok(());
+                    };
+                    match (self.call(&handler, Value::Undefined, &[value]), next) {
+                        (Ok(given), Some(next)) => self.resolve_promise(next, given)?,
+                        (Ok(_), None) => {}
+                        (Err(Abort::Throw(thrown, _)), Some(next)) => {
+                            self.settle(next, thrown, true);
+                        }
+                        (Err(Abort::Throw(thrown, _)), None) => self.report(&thrown, ""),
+                        (Err(other), _) => return Err(other),
+                    }
+                }
+            },
         }
         Ok(())
     }
@@ -500,7 +520,7 @@ impl Interp {
                     (self.bound(value, place.clone()), self.bound(error, place))
                 }
             };
-            let reaction = Reaction {
+            let reaction = Reaction::Then {
                 on_fulfilled: Some(on_fulfilled),
                 on_rejected: Some(on_rejected),
                 next: None,

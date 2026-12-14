@@ -104,7 +104,11 @@ impl Interp {
                     let before_defaults = parameters.iter().take_while(|p| p.default.is_none());
                     return described(Value::Number(before_defaults.count() as f64));
                 }
-                if is(key, "prototype") && !closure.function.arrow && !closure.function.method {
+                if is(key, "prototype")
+                    && !closure.function.arrow
+                    && !closure.function.method
+                    && !closure.function.is_async
+                {
                     let proto = self.plain();
                     let back = Property::hidden(Value::Object(id));
                     self.define(proto, text("constructor"), back);
