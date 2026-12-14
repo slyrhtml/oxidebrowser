@@ -18,6 +18,7 @@ egui-winit.workspace = true
 oxide-engine.workspace = true
 oxide-gpu.workspace = true
 oxide-network.workspace = true
+oxide-script.workspace = true
 png.workspace = true
 pollster.workspace = true
 tracing.workspace = true

@@ -6,6 +6,7 @@ mod layouter;
 mod loader;
 mod pages;
 mod screenshot;
+mod script;
 mod tabs;
 mod theme;
 mod ui;
@@ -20,6 +21,8 @@ Usage: oxide [options] [address ...]
 Each address opens in its own tab.
 
   --screenshot <file.png>  render the interface to a PNG and exit
+  --script <file.js>       run a script without a window and exit; repeat to
+                           run several, one after another
   --size <W>x<H>           screenshot size in points (default 1200x800)
   --theme <light|dark>     start with this theme
   --settings               start with settings open
@@ -30,6 +33,7 @@ Set RUST_LOG to change log detail, for example RUST_LOG=debug.";
 struct Options {
     addresses: Vec<String>,
     screenshot: Option<PathBuf>,
+    scripts: Vec<PathBuf>,
     shot: screenshot::Shot,
     theme: Option<egui::ThemePreference>,
     settings: bool,
@@ -40,6 +44,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, Stri
     let mut options = Options {
         addresses: Vec::new(),
         screenshot: None,
+        scripts: Vec::new(),
         shot: screenshot::Shot::default(),
         theme: None,
         settings: false,
@@ -50,6 +55,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, Stri
         match arg.as_str() {
             "--help" | "-h" => return Ok(None),
             "--screenshot" => options.screenshot = Some(value()?.into()),
+            "--script" => options.scripts.push(value()?.into()),
             "--settings" => options.settings = true,
             "--size" => {
                 let size = value()?;
@@ -72,18 +78,22 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, Stri
     Ok(Some(options))
 }
 
-fn run() -> Result<(), String> {
+fn run() -> Result<ExitCode, String> {
     let Some(options) = parse(std::env::args().skip(1))? else {
         println!("{HELP}");
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     };
     let Options {
         addresses,
         screenshot,
+        scripts,
         shot,
         theme,
         settings,
     } = options;
+    if !scripts.is_empty() {
+        return Ok(script::run(&scripts));
+    }
     let build = move |ctx: egui::Context| {
         let mut ui = ui::Ui::new(Arc::new(move || ctx.request_repaint()));
         ui.chrome.show_settings = settings;
@@ -105,7 +115,8 @@ fn run() -> Result<(), String> {
             screenshot::capture(&ctx, &mut build(ctx.clone()), &shot, &path)
         }
         None => app::run(build),
-    }
+    }?;
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Lets the command line name files relative to the working directory, with an
@@ -134,7 +145,7 @@ fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .init();
     match run() {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(error) => {
             tracing::error!("{error}");
             ExitCode::FAILURE

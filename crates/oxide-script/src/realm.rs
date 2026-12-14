@@ -1,0 +1,427 @@
+//! A realm: one set of globals that scripts run against, and the limits that
+//! keep a script from taking the program down with it.
+
+use std::{collections::HashMap, sync::Arc};
+
+use crate::{
+    SyntaxError,
+    ast::{Name, Program, Text},
+    builtins,
+    eval::{Abort, Eval},
+    value::{Kind, Object, ObjectId, Scope, ScopeId, Slot, Value, lossy, text},
+};
+
+/// The stack a running script is given. The interpreter walks the syntax tree
+/// by recursion, so a deep script needs a deep stack.
+const STACK: usize = 64 * 1024 * 1024;
+/// How much of it may be in use when another call starts. The rest is for what
+/// the call does before the next one.
+const STACK_FOR_CALLS: usize = 40 * 1024 * 1024;
+
+/// What a script may use before it is stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// Statements and expressions evaluated in one run.
+    pub steps: u64,
+    /// Bytes held by the realm, counted roughly. Nothing is collected yet, so
+    /// this covers every object made since the realm was.
+    pub memory: usize,
+    /// Calls inside calls.
+    pub calls: u32,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            steps: 100_000_000,
+            memory: 256 * 1024 * 1024,
+            calls: 5_000,
+        }
+    }
+}
+
+/// Which limit a script ran into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limit {
+    Steps,
+    Memory,
+}
+
+/// Which `console` method was called.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    Log,
+    Info,
+    Warn,
+    Error,
+    Debug,
+}
+
+/// How a run failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScriptError {
+    /// Nothing was run.
+    Syntax(SyntaxError),
+    /// Something was thrown and not caught.
+    Thrown { message: String, line: u32 },
+    /// The script was stopped. It cannot catch this.
+    Stopped { limit: Limit, line: u32 },
+}
+
+impl std::fmt::Display for ScriptError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ScriptError::Syntax(error) => write!(f, "{error}"),
+            ScriptError::Thrown { message, line } => write!(f, "{line}: {message}"),
+            ScriptError::Stopped { limit, line } => {
+                let ran = match limit {
+                    Limit::Steps => "ran for too long",
+                    Limit::Memory => "used too much memory",
+                };
+                write!(f, "{line}: stopped: the script {ran}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ScriptError {}
+
+/// Globals that scripts run against, one after another, as the scripts of a
+/// page do.
+pub struct Realm {
+    interp: Interp,
+}
+
+impl Default for Realm {
+    fn default() -> Self {
+        Realm::new()
+    }
+}
+
+impl Realm {
+    pub fn new() -> Realm {
+        Realm::with_limits(Limits::default())
+    }
+
+    pub fn with_limits(limits: Limits) -> Realm {
+        Realm {
+            interp: Interp::new(limits),
+        }
+    }
+
+    /// Where `console.log` and its like write. Until this is called, nowhere.
+    pub fn on_console(&mut self, write: impl FnMut(Level, &str) + Send + 'static) {
+        self.interp.console = Box::new(write);
+    }
+
+    /// Runs a script, returning the value of the last expression statement run
+    /// outside functions, written as a console would show it.
+    pub fn run(&mut self, source: &str) -> Result<String, ScriptError> {
+        let program = crate::parse(source).map_err(ScriptError::Syntax)?;
+        let interp = &mut self.interp;
+        std::thread::scope(|scope| {
+            let thread = std::thread::Builder::new()
+                .name("script".to_owned())
+                .stack_size(STACK);
+            match thread.spawn_scoped(scope, || interp.run(&program)) {
+                Ok(running) => running
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                Err(error) => Err(ScriptError::Thrown {
+                    message: format!("the script could not start: {error}"),
+                    line: 1,
+                }),
+            }
+        })
+    }
+}
+
+/// Where on the stack the caller is. The stack grows down on every target.
+#[inline(never)]
+fn stack_address() -> usize {
+    let here = 0u8;
+    std::ptr::from_ref(std::hint::black_box(&here)) as usize
+}
+
+/// The objects the built-ins inherit from.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Protos {
+    pub object: ObjectId,
+    pub function: ObjectId,
+    pub array: ObjectId,
+    pub string: ObjectId,
+    pub number: ObjectId,
+    pub boolean: ObjectId,
+    pub regexp: ObjectId,
+    pub error: ObjectId,
+    pub type_error: ObjectId,
+    pub range_error: ObjectId,
+    pub reference_error: ObjectId,
+    pub syntax_error: ObjectId,
+}
+
+/// The errors the engine itself throws.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Thrown {
+    Type,
+    Range,
+    Reference,
+    Syntax,
+}
+
+/// Where `console` writes.
+type Console = Box<dyn FnMut(Level, &str) + Send>;
+
+pub(crate) struct Interp {
+    pub objects: Vec<Object>,
+    pub scopes: Vec<Scope>,
+    free_scopes: Vec<ScopeId>,
+    pub global: ObjectId,
+    pub protos: Protos,
+    pub limits: Limits,
+    steps_left: u64,
+    /// Bytes asked for since what is held was last added up.
+    allocated: usize,
+    /// How many calls are under way.
+    pub calls: u32,
+    stack_base: usize,
+    /// The line being run.
+    pub line: u32,
+    pub console: Console,
+    /// The arrays being joined, so that one inside itself is left out.
+    pub joining: Vec<ObjectId>,
+    /// The state of `Math.random`.
+    pub random: u64,
+    /// The value of the last expression statement run outside functions.
+    pub last: Value,
+    /// Names already turned into property keys.
+    keys: HashMap<Name, Text>,
+}
+
+/// The root scope, where top-level `let` and `const` live.
+pub(crate) const ROOT: ScopeId = ScopeId(0);
+
+/// Rough sizes, for counting what is held.
+const OBJECT_BYTES: usize = 128;
+const PROPERTY_BYTES: usize = 80;
+const ELEMENT_BYTES: usize = 24;
+
+impl Interp {
+    fn new(limits: Limits) -> Interp {
+        let none = ObjectId(0);
+        let mut interp = Interp {
+            objects: Vec::new(),
+            scopes: vec![Scope::new(None)],
+            free_scopes: Vec::new(),
+            global: none,
+            protos: Protos {
+                object: none,
+                function: none,
+                array: none,
+                string: none,
+                number: none,
+                boolean: none,
+                regexp: none,
+                error: none,
+                type_error: none,
+                range_error: none,
+                reference_error: none,
+                syntax_error: none,
+            },
+            limits,
+            steps_left: limits.steps,
+            allocated: 0,
+            calls: 0,
+            stack_base: 0,
+            line: 1,
+            console: Box::new(|_, _| {}),
+            joining: Vec::new(),
+            random: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(1, |time| time.as_nanos() as u64)
+                | 1,
+            last: Value::Undefined,
+            keys: HashMap::new(),
+        };
+        builtins::install(&mut interp);
+        interp
+    }
+
+    fn run(&mut self, program: &Program) -> Result<String, ScriptError> {
+        self.stack_base = stack_address();
+        self.steps_left = self.limits.steps;
+        self.calls = 0;
+        self.line = 1;
+        self.last = Value::Undefined;
+        self.joining.clear();
+        let ran = self.run_program(program);
+        // Writing out what happened may call into the script once more.
+        self.steps_left = 100_000;
+        self.calls = 0;
+        match ran {
+            Ok(()) => {
+                let last = std::mem::replace(&mut self.last, Value::Undefined);
+                Ok(self.inspect(&last))
+            }
+            Err(Abort::Throw(value, line)) => Err(ScriptError::Thrown {
+                message: self.describe_thrown(&value),
+                line,
+            }),
+            Err(Abort::Stop(limit, line)) => Err(ScriptError::Stopped { limit, line }),
+            Err(Abort::ShortCircuit) => Ok("undefined".to_owned()),
+        }
+    }
+
+    fn describe_thrown(&mut self, value: &Value) -> String {
+        if let Value::Object(id) = value
+            && matches!(self.objects[id.0 as usize].kind, Kind::Error)
+            && let Ok(message) = self.to_string(value)
+        {
+            return format!("uncaught {}", lossy(&message));
+        }
+        format!("uncaught {}", self.inspect(value))
+    }
+
+    /// Counts work done, and stops the script when it is too much.
+    pub fn step(&mut self, count: u64) -> Eval<()> {
+        let Some(left) = self.steps_left.checked_sub(count) else {
+            return Err(Abort::Stop(Limit::Steps, self.line));
+        };
+        self.steps_left = left;
+        if self.allocated > self.limits.memory / 4 {
+            self.measure()?;
+        }
+        Ok(())
+    }
+
+    /// Counts memory asked for. The check is made at the next step.
+    pub fn charge(&mut self, bytes: usize) {
+        self.allocated = self.allocated.saturating_add(bytes);
+    }
+
+    /// Adds up what the realm holds.
+    fn measure(&mut self) -> Eval<()> {
+        self.allocated = 0;
+        let mut strings = std::collections::HashSet::new();
+        let mut held = 0usize;
+        let mut string = |value: &Value| match value {
+            Value::String(units) if strings.insert(Arc::as_ptr(units).cast::<u16>()) => {
+                units.len() * 2
+            }
+            _ => 0,
+        };
+        for object in &self.objects {
+            held += OBJECT_BYTES + object.properties.len() * PROPERTY_BYTES;
+            for (_, property) in object.properties.iter() {
+                if let Slot::Data(value) = &property.slot {
+                    held += string(value);
+                }
+            }
+            if let Kind::Array(elements) = &object.kind {
+                held += elements.len() * ELEMENT_BYTES;
+                held += elements.iter().flatten().map(&mut string).sum::<usize>();
+            }
+        }
+        for scope in &self.scopes {
+            held += OBJECT_BYTES + scope.bindings.len() * PROPERTY_BYTES;
+            let values = scope.bindings.iter().filter_map(|b| b.value.as_ref());
+            held += values.map(&mut string).sum::<usize>();
+        }
+        if held > self.limits.memory {
+            return Err(Abort::Stop(Limit::Memory, self.line));
+        }
+        Ok(())
+    }
+
+    /// Whether another call may be started.
+    pub fn too_deep(&self) -> bool {
+        self.calls >= self.limits.calls
+            || self.stack_base.saturating_sub(stack_address()) > STACK_FOR_CALLS
+    }
+
+    pub fn alloc(&mut self, object: Object) -> ObjectId {
+        let id = ObjectId(u32::try_from(self.objects.len()).unwrap_or(u32::MAX));
+        self.objects.push(object);
+        self.charge(OBJECT_BYTES);
+        id
+    }
+
+    pub fn object(&self, id: ObjectId) -> &Object {
+        &self.objects[id.0 as usize]
+    }
+
+    pub fn object_mut(&mut self, id: ObjectId) -> &mut Object {
+        &mut self.objects[id.0 as usize]
+    }
+
+    pub fn scope(&self, id: ScopeId) -> &Scope {
+        &self.scopes[id.0 as usize]
+    }
+
+    pub fn scope_mut(&mut self, id: ScopeId) -> &mut Scope {
+        &mut self.scopes[id.0 as usize]
+    }
+
+    pub fn new_scope(&mut self, parent: ScopeId) -> ScopeId {
+        let scope = Scope::new(Some(parent));
+        self.charge(OBJECT_BYTES);
+        if let Some(id) = self.free_scopes.pop() {
+            self.scopes[id.0 as usize] = scope;
+            return id;
+        }
+        let id = ScopeId(u32::try_from(self.scopes.len()).unwrap_or(u32::MAX));
+        self.scopes.push(scope);
+        id
+    }
+
+    /// Keeps a scope, and those around it, for as long as the realm lasts.
+    pub fn hold(&mut self, id: ScopeId) {
+        let mut at = Some(id);
+        while let Some(id) = at {
+            let scope = self.scope_mut(id);
+            if scope.held {
+                return;
+            }
+            scope.held = true;
+            at = scope.parent;
+        }
+    }
+
+    /// Takes back a scope on leaving it, unless a function holds it.
+    pub fn release(&mut self, id: ScopeId) {
+        if !self.scope(id).held {
+            self.scopes[id.0 as usize] = Scope::default();
+            self.free_scopes.push(id);
+        }
+    }
+
+    /// The property key for a name in the source.
+    pub fn key(&mut self, name: &Name) -> Text {
+        if let Some(key) = self.keys.get(name) {
+            return key.clone();
+        }
+        let key = text(name);
+        self.keys.insert(name.clone(), key.clone());
+        key
+    }
+
+    /// Something to throw: an error object of the given kind.
+    pub fn error(&mut self, kind: Thrown, message: impl AsRef<str>) -> Abort {
+        let proto = match kind {
+            Thrown::Type => self.protos.type_error,
+            Thrown::Range => self.protos.range_error,
+            Thrown::Reference => self.protos.reference_error,
+            Thrown::Syntax => self.protos.syntax_error,
+        };
+        let error = self.make_error(proto, Some(text(message.as_ref())));
+        Abort::Throw(Value::Object(error), self.line)
+    }
+
+    pub fn type_error(&mut self, message: impl AsRef<str>) -> Abort {
+        self.error(Thrown::Type, message)
+    }
+
+    pub fn range_error(&mut self, message: impl AsRef<str>) -> Abort {
+        self.error(Thrown::Range, message)
+    }
+}

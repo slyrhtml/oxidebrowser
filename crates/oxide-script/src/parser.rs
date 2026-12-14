@@ -1,6 +1,6 @@
 //! Tokens into a syntax tree, by recursive descent.
 
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use crate::{
     SyntaxError,
@@ -75,6 +75,16 @@ struct Allowed {
     no_in: bool,
 }
 
+/// What has been seen of the function, or script, being read.
+#[derive(Debug, Default)]
+struct Facts {
+    vars: Vec<Name>,
+    /// The same names, to keep the list short of repeats.
+    declared: HashSet<Name>,
+    strict: bool,
+    arguments: bool,
+}
+
 enum Infix {
     Binary(BinaryOp),
     Logical(LogicalOp),
@@ -117,12 +127,20 @@ fn program(source: &str) -> Result<Program, SyntaxError> {
         just_labelled: 0,
         nesting: 0,
         height: 0,
+        facts: Facts::default(),
     };
     let mut body = Vec::new();
+    let mut prologue = true;
     while parser.current.token != Token::End {
         body.push(parser.statement()?);
+        parser.directive(&body, &mut prologue);
     }
-    Ok(Program { body })
+    let facts = parser.facts;
+    Ok(Program {
+        body,
+        vars: facts.vars,
+        strict: facts.strict,
+    })
 }
 
 struct Parser<'a> {
@@ -136,6 +154,7 @@ struct Parser<'a> {
     nesting: u32,
     /// How tall the tree just built is.
     height: u32,
+    facts: Facts,
 }
 
 fn text(name: &str) -> Text {
@@ -213,8 +232,28 @@ fn infix(token: &Token) -> Option<(Infix, u8)> {
 
 impl Parser<'_> {
     fn advance(&mut self) -> Parsed<()> {
+        if matches!(&self.current.token, Token::Name(word) if &**word == "arguments") {
+            self.facts.arguments = true;
+        }
         self.current = self.lexer.next()?;
         Ok(())
+    }
+
+    /// Turns strictness on for `"use strict"` among the strings that a script
+    /// or function starts with. `prologue` is cleared at the first statement
+    /// that is something else.
+    fn directive(&mut self, body: &[Stmt], prologue: &mut bool) {
+        let Some(Stmt {
+            kind: StmtKind::Expr(Expr::String(value)),
+            ..
+        }) = body.last()
+        else {
+            *prologue = false;
+            return;
+        };
+        if *prologue && **value == *text("use strict") {
+            self.facts.strict = true;
+        }
     }
 
     fn fail<T>(&self, message: impl Into<String>) -> Parsed<T> {
@@ -521,6 +560,9 @@ impl Parser<'_> {
         let mut declarators = Vec::new();
         loop {
             let name = self.binding()?;
+            if kind == DeclKind::Var && self.facts.declared.insert(name.clone()) {
+                self.facts.vars.push(name.clone());
+            }
             let value = if self.eat("=")? {
                 Some(self.assignment()?)
             } else {
@@ -674,6 +716,7 @@ impl Parser<'_> {
 
     /// Parameters and body, after `function` and the name.
     fn function(&mut self, name: Option<Name>) -> Parsed<Arc<Function>> {
+        let outside = self.enter_function();
         self.expect("(")?;
         let mut parameters = Vec::new();
         let mut rest = None;
@@ -695,13 +738,31 @@ impl Parser<'_> {
         }
         self.expect(")")?;
         let body = self.function_body()?;
+        let inside = self.leave_function(outside);
         Ok(Arc::new(Function {
             name,
             parameters,
             rest,
             body,
             arrow: false,
+            vars: inside.vars,
+            strict: inside.strict,
+            uses_arguments: inside.arguments,
         }))
+    }
+
+    /// Starts gathering the facts of a new function, returning those of what is
+    /// around it.
+    fn enter_function(&mut self) -> Facts {
+        let inside = Facts {
+            strict: self.facts.strict,
+            ..Facts::default()
+        };
+        std::mem::replace(&mut self.facts, inside)
+    }
+
+    fn leave_function(&mut self, outside: Facts) -> Facts {
+        std::mem::replace(&mut self.facts, outside)
     }
 
     fn function_body(&mut self) -> Parsed<Vec<Stmt>> {
@@ -712,34 +773,51 @@ impl Parser<'_> {
         let outside = std::mem::replace(&mut self.allowed, inside);
         // Labels do not reach into a function.
         let labels = std::mem::take(&mut self.labels);
-        let body = self.block()?;
+        self.expect("{")?;
+        let mut body = Vec::new();
+        let mut prologue = true;
+        while !self.is("}") {
+            if self.current.token == Token::End {
+                return self.unexpected();
+            }
+            body.push(self.statement()?);
+            self.directive(&body, &mut prologue);
+        }
         self.labels = labels;
         self.allowed = outside;
+        self.advance()?;
         Ok(body)
     }
 
     /// An arrow function, from its `=>`.
     fn arrow(&mut self, parameters: Vec<Parameter>, rest: Option<Name>) -> Parsed<Expr> {
+        let outside = self.enter_function();
         self.expect("=>")?;
         let body = if self.is("{") {
             self.function_body()?
         } else {
             let line = self.current.line;
-            let outside = self.allowed.in_function;
+            let in_function = self.allowed.in_function;
             self.allowed.in_function = true;
             let value = self.assignment()?;
-            self.allowed.in_function = outside;
+            self.allowed.in_function = in_function;
             vec![Stmt {
                 kind: StmtKind::Return(Some(value)),
                 line,
             }]
         };
+        let inside = self.leave_function(outside);
+        // An arrow's `arguments` are those of what is around it.
+        self.facts.arguments |= inside.arguments;
         Ok(Expr::Function(Arc::new(Function {
             name: None,
             parameters,
             rest,
             body,
             arrow: true,
+            vars: inside.vars,
+            strict: inside.strict,
+            uses_arguments: false,
         })))
     }
 
@@ -1025,7 +1103,7 @@ impl Parser<'_> {
                 let name = self.property_name()?;
                 Expr::Member {
                     object: object(value),
-                    key: MemberKey::Name(name),
+                    key: MemberKey::Name(text(&name)),
                     optional,
                 }
             } else if matches!(self.current.token, Token::Template(..)) {

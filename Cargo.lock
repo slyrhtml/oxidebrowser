@@ -2409,6 +2409,7 @@ dependencies = [
  "oxide-engine",
  "oxide-gpu",
  "oxide-network",
+ "oxide-script",
  "png",
  "pollster",
  "tracing",

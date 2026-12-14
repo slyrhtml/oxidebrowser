@@ -1,0 +1,695 @@
+//! What scripts do when run.
+
+use crate::{Limit, Limits, Realm, ScriptError};
+
+/// Runs each script in a realm of its own and compares what it came to.
+fn check(cases: &[(&str, &str)]) {
+    for (source, expected) in cases {
+        match Realm::new().run(source) {
+            Ok(value) => assert_eq!(value, *expected, "{source}"),
+            Err(error) => panic!("{source}\n{error}"),
+        }
+    }
+}
+
+/// Runs each script and compares what it threw.
+fn throws(cases: &[(&str, &str)]) {
+    for (source, expected) in cases {
+        match Realm::new().run(source) {
+            Err(ScriptError::Thrown { message, .. }) => {
+                assert_eq!(message, format!("uncaught {expected}"), "{source}");
+            }
+            other => panic!("{source}\nexpected a throw, not {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn numbers_and_operators() {
+    check(&[
+        ("1 + 2 * 3 - 4 / 8", "6.5"),
+        ("2 ** 3 ** 2", "512"),
+        ("0.1 + 0.2", "0.30000000000000004"),
+        (
+            "[1e21, 1e-7, 123456789, -0, 1/0, 0/0]",
+            "[ 1e+21, 1e-7, 123456789, -0, Infinity, NaN ]",
+        ),
+        ("-7 % 3", "-1"),
+        (
+            "[5 & 3, 5 | 3, 5 ^ 3, ~5, 1 << 31, -8 >> 1, -8 >>> 28]",
+            "[ 1, 7, 6, -6, -2147483648, -4, 15 ]",
+        ),
+        (
+            "[1 < 2, 'b' > 'a', '10' < '9', 10 < 9, NaN <= NaN, null >= 0]",
+            "[ true, true, true, false, false, true ]",
+        ),
+        (
+            "[1 == '1', 1 === '1', null == undefined, null == 0, NaN != NaN]",
+            "[ true, false, true, false, true ]",
+        ),
+        (
+            "['' == 0, '0' == false, [] == false, [1] == 1]",
+            "[ true, true, true, true ]",
+        ),
+        (
+            "['3' * '4', '3' + 4, 3 + 4 + 'x', 'x' + 3 + 4, +'  12  ', +'', +'0x1f', +'1,5']",
+            "[ 12, '34', '7x', 'x34', 12, 0, 31, NaN ]",
+        ),
+        (
+            "[+'inf', +'nan', +'Infinity', +'-Infinity', +'1e3', +'.5']",
+            "[ NaN, NaN, Infinity, -Infinity, 1000, 0.5 ]",
+        ),
+        (
+            "[1 || 2, 0 || 'b', 1 && 2, 0 && x, null ?? 3, 0 ?? 3]",
+            "[ 1, 'b', 2, 0, 3, 0 ]",
+        ),
+        (
+            "let a = 5; a += 2; a **= 2; a -= 9; a ||= 1; a &&= a + 1; a",
+            "41",
+        ),
+        ("let n = null; n ??= 'set'; n", "'set'"),
+        ("let i = 1; [i++, i, ++i, i--, --i]", "[ 1, 2, 3, 3, 1 ]"),
+    ]);
+}
+
+#[test]
+fn types() {
+    check(&[
+        (
+            "[typeof 1, typeof 'a', typeof true, typeof null, typeof undefined]",
+            "[ 'number', 'string', 'boolean', 'object', 'undefined' ]",
+        ),
+        (
+            "[typeof {}, typeof [], typeof Math.abs, typeof class_, typeof (() => 1)]",
+            "[ 'object', 'object', 'function', 'undefined', 'function' ]",
+        ),
+        (
+            "String([1, [2, 3]]) + String({}) + String(null)",
+            "'1,2,3[object Object]null'",
+        ),
+        ("({ valueOf() { return 4 } }) * 2", "8"),
+        ("`${{ toString() { return 'me' } }}`", "'me'"),
+        (
+            "[Boolean(''), Boolean('0'), !!{}, !!NaN, Number(true), Number(null), Number(undefined)]",
+            "[ false, true, true, false, 1, 0, NaN ]",
+        ),
+        (
+            "[(3.14159).toFixed(2), (0.125).toFixed(2), (-1.5).toFixed(0), (1.005).toFixed(2), (9.996).toFixed(2)]",
+            "[ '3.14', '0.13', '-2', '1.00', '10.00' ]",
+        ),
+        (
+            "[(255).toString(2), (-255).toString(16), (0.5).toString(2), parseInt('101', 2)]",
+            "[ '11111111', '-ff', '0.1', 5 ]",
+        ),
+        (
+            "[parseInt(' 42px'), parseInt('0x10'), parseInt('px'), parseFloat('3.5e2!'), parseFloat('.')]",
+            "[ 42, 16, NaN, 350, NaN ]",
+        ),
+        (
+            "[Math.max(1, 5, 3), Math.min(), Math.round(2.5), Math.round(-2.5), Math.floor(-1.5)]",
+            "[ 5, Infinity, 3, -2, -2 ]",
+        ),
+    ]);
+}
+
+#[test]
+fn scopes_and_closures() {
+    check(&[
+        (
+            "function counter() { let n = 0; return () => ++n } const c = counter(); c(); c(); c()",
+            "3",
+        ),
+        (
+            "var a = 1; function f() { var a = 2; return a } [f(), a]",
+            "[ 2, 1 ]",
+        ),
+        ("let x = 'outer'; { let x = 'inner'; } x", "'outer'"),
+        (
+            "function f() { return g(); function g() { return 'hoisted' } } f()",
+            "'hoisted'",
+        ),
+        ("var v = typeof later; var later = 1; v", "'undefined'"),
+        (
+            "const fs = []; for (let i = 0; i < 3; i++) fs.push(() => i); fs.map(f => f())",
+            "[ 0, 1, 2 ]",
+        ),
+        (
+            "const fs = []; for (var i = 0; i < 3; i++) fs.push(() => i); fs.map(f => f())",
+            "[ 3, 3, 3 ]",
+        ),
+        (
+            "const fs = []; for (const k in {a:1,b:2}) fs.push(() => k); fs.map(f => f())",
+            "[ 'a', 'b' ]",
+        ),
+        (
+            "const fs = []; for (const k of 'hi') { const u = k + k; fs.push(() => u) } fs.map(f => f())",
+            "[ 'hh', 'ii' ]",
+        ),
+        (
+            "const f = function me(n) { return n ? me(n - 1) + 1 : 0 }; f(5)",
+            "5",
+        ),
+        (
+            "const f = function me() { me = 1; return typeof me }; f()",
+            "'function'",
+        ),
+        (
+            "function f() { if (true) { function g() { return 7 } } return g() } f()",
+            "7",
+        ),
+        (
+            "function f(a, b = a + 1, ...rest) { return [a, b, rest, f.length] } f(1, undefined, 3, 4)",
+            "[ 1, 2, [ 3, 4 ], 1 ]",
+        ),
+        (
+            "function f() { return arguments.length + arguments[1] } f(1, 2, 3)",
+            "5",
+        ),
+        (
+            "function f() { return () => arguments[0] } f('kept')()",
+            "'kept'",
+        ),
+        (
+            "function f() { return Array.prototype.slice.call(arguments, 1) } f(1, 2, 3)",
+            "[ 2, 3 ]",
+        ),
+        (
+            "function f(x) { let y = x * 2; return function () { return function () { return y } } } f(4)()()",
+            "8",
+        ),
+        ("let a = 1; function f(a) { a = 2 } f(a); a", "1"),
+        ("y = 3; globalThis.y", "3"),
+        ("var z = 4; [this.z, delete z, z]", "[ 4, false, 4 ]"),
+    ]);
+    throws(&[
+        ("missing", "ReferenceError: `missing` is not defined"),
+        (
+            "x; let x = 1",
+            "ReferenceError: `x` cannot be used before its declaration",
+        ),
+        (
+            "const c = 1; c = 2",
+            "TypeError: `c` is a constant and cannot be assigned to",
+        ),
+        ("'use strict'; y = 1", "ReferenceError: `y` is not defined"),
+        (
+            "function f(a = b, b) {} f()",
+            "ReferenceError: `b` cannot be used before its declaration",
+        ),
+        (
+            "{ let inner = 1 } inner",
+            "ReferenceError: `inner` is not defined",
+        ),
+    ]);
+}
+
+#[test]
+fn this_and_objects() {
+    check(&[
+        (
+            "const o = { n: 2, f() { return this.n } }; [o.f(), o['f']()]",
+            "[ 2, 2 ]",
+        ),
+        (
+            "const o = { n: 1, f() { return [1].map(() => this.n) } }; o.f()",
+            "[ 1 ]",
+        ),
+        ("function f() { return this === globalThis } f()", "true"),
+        (
+            "function f() { 'use strict'; return this } f()",
+            "undefined",
+        ),
+        (
+            "function f() { return this.n } f.call({ n: 1 }) + f.apply({ n: 2 }) + f.bind({ n: 3 })()",
+            "6",
+        ),
+        (
+            "function add(a, b) { return a + b } const inc = add.bind(null, 1); [inc(2), inc.name, inc.length]",
+            "[ 3, 'bound add', 1 ]",
+        ),
+        (
+            "function P(n) { this.n = n } const B = P.bind(null, 5); const b = new B(); [b.n, b instanceof P]",
+            "[ 5, true ]",
+        ),
+        (
+            "function A() {} function B() {} B.prototype = Object.create(A.prototype); new B() instanceof A",
+            "true",
+        ),
+        (
+            "function F() { return { own: true } } new F()",
+            "{ own: true }",
+        ),
+        (
+            "const o = { a: 1 }; const p = { __proto__: o, b: 2 }; [p.a, p, Object.getPrototypeOf(p) === o]",
+            "[ 1, { b: 2 }, true ]",
+        ),
+        (
+            "const o = { ['a' + 1]: 1, 2: 'two', 'b c': 3 }; o",
+            "{ '2': 'two', a1: 1, 'b c': 3 }",
+        ),
+        (
+            "const a = { x: 1 }; const b = { ...a, y: 2, ...null }; b",
+            "{ x: 1, y: 2 }",
+        ),
+        (
+            "const o = { _v: 1, get v() { return this._v }, set v(x) { this._v = x * 2 } }; o.v = 4; o.v",
+            "8",
+        ),
+        (
+            "const o = { a: 1, b: 2 }; delete o.a; o.c = 3; o",
+            "{ b: 2, c: 3 }",
+        ),
+        (
+            "const o = {}; for (let i = 0; i < 20; i++) o['k' + i] = i; delete o.k3; [Object.keys(o).length, o.k19, o.k3]",
+            "[ 19, 19, undefined ]",
+        ),
+        (
+            "const o = Object.freeze({ a: 1, l: [] }); o.a = 2; delete o.a; o.b = 1; o.l.push(1); o",
+            "{ a: 1, l: [ 1 ] }",
+        ),
+        (
+            "const a = Object.freeze([1]); a[0] = 2; a[1] = 2; a",
+            "[ 1 ]",
+        ),
+        (
+            "const o = Object.defineProperty({}, 'h', { value: 1 }); o.h = 2; [o.h, Object.keys(o)]",
+            "[ 1, [] ]",
+        ),
+        ("const o = {}; o.self = o; o", "{ self: [Circular] }"),
+        (
+            "Object.entries({ a: 1, b: [2] })",
+            "[ [ 'a', 1 ], [ 'b', [ 2 ] ] ]",
+        ),
+        (
+            "Object.assign({}, { a: 1 }, 'hi')",
+            "{ '0': 'h', '1': 'i', a: 1 }",
+        ),
+        (
+            "const keys = []; const p = { up: 1 }; const c = Object.create(p); c.own = 2; for (var k in c) keys.push(k); keys",
+            "[ 'own', 'up' ]",
+        ),
+        (
+            "['a' in { a: undefined }, 'toString' in {}, 0 in [1], 1 in [1]]",
+            "[ true, true, true, false ]",
+        ),
+        (
+            "[({}).toString(), Object.prototype.toString.call([]), ({}).hasOwnProperty('toString')]",
+            "[ '[object Object]', '[object Array]', false ]",
+        ),
+    ]);
+    throws(&[
+        (
+            "const o = {}; o.a.b",
+            "TypeError: cannot read property `b` of undefined",
+        ),
+        ("null.f()", "TypeError: cannot read property `f` of null"),
+        (
+            "const o = {}; o.nope()",
+            "TypeError: o.nope is not a function",
+        ),
+        ("let f = 3; f()", "TypeError: f is not a function"),
+        (
+            "new (() => 1)()",
+            "TypeError: this value is not a constructor",
+        ),
+        ("new Math.abs()", "TypeError: Math.abs is not a constructor"),
+        (
+            "'use strict'; Object.freeze({ a: 1 }).a = 2",
+            "TypeError: cannot assign to the property `a`",
+        ),
+        (
+            "const o = {}; Object.setPrototypeOf(o, Object.create(o))",
+            "TypeError: an object cannot inherit from itself",
+        ),
+    ]);
+}
+
+#[test]
+fn optional_chains() {
+    check(&[
+        (
+            "const o = null; [o?.a, o?.a.b.c, o?.[x], o?.f()]",
+            "[ undefined, undefined, undefined, undefined ]",
+        ),
+        (
+            "const o = { a: {} }; [o.a?.b, o.a.f?.(), o.a?.b?.c]",
+            "[ undefined, undefined, undefined ]",
+        ),
+        (
+            "const o = { f() { return this.v }, v: 9 }; [o?.f(), o.f?.()]",
+            "[ 9, 9 ]",
+        ),
+        ("let n = 0; const o = null; o?.[n++]; n", "0"),
+    ]);
+}
+
+#[test]
+fn control_flow() {
+    check(&[
+        (
+            "let s = 0; for (let i = 0; i < 10; i++) { if (i === 3) continue; if (i === 6) break; s += i } s",
+            "12",
+        ),
+        (
+            "let i = 0; while (i < 5) i++; do i++; while (i < 3); i",
+            "6",
+        ),
+        (
+            "const r = []; a: for (const i of [1,2,3]) { b: for (const j of [1,2,3]) { if (j === 2) continue a; if (i === 3) break a; r.push(i * 10 + j) } } r",
+            "[ 11, 21 ]",
+        ),
+        ("let n = 0; a: b: while (n < 3) { n++; continue a } n", "3"),
+        ("let n = 0; out: { n = 1; break out; } n", "1"),
+        (
+            "function f(x) { switch (x) { case 1: return 'one'; case '1': return 'string'; default: return 'other'; case 2: } return 'two' } [f(1), f('1'), f(3), f(2)]",
+            "[ 'one', 'string', 'other', 'two' ]",
+        ),
+        (
+            "let r = ''; switch (2) { case 1: r += 1; case 2: r += 2; case 3: r += 3; break; case 4: r += 4 } r",
+            "'23'",
+        ),
+        (
+            "let r = []; for (const x of [1,2]) { switch (x) { case 1: continue; default: r.push(x) } } r",
+            "[ 2 ]",
+        ),
+        (
+            "const r = []; try { r.push('t'); throw 'x' } catch (e) { r.push(e) } finally { r.push('f') } r",
+            "[ 't', 'x', 'f' ]",
+        ),
+        (
+            "function f() { try { return 'try' } finally { return 'finally' } } f()",
+            "'finally'",
+        ),
+        (
+            "function f() { for (;;) { try { throw 1 } finally { break } } return 'out' } f()",
+            "'out'",
+        ),
+        (
+            "function f() { try { try { throw new Error('a') } catch { throw new Error('b') } } catch (e) { return e.message } } f()",
+            "'b'",
+        ),
+        (
+            "function E(m) { this.message = m } E.prototype = new Error(); E.prototype.name = 'E'; try { throw new E('mine') } catch (e) { String(e) }",
+            "'E: mine'",
+        ),
+    ]);
+    throws(&[
+        ("throw 1", "1"),
+        ("throw 'text'", "'text'"),
+        ("throw new RangeError('too far')", "RangeError: too far"),
+        ("throw { a: 1 }", "{ a: 1 }"),
+        ("try { throw new Error('kept') } finally { }", "Error: kept"),
+    ]);
+}
+
+#[test]
+fn arrays() {
+    check(&[
+        (
+            "const a = [1, , 3]; a[5] = 6; [a.length, a]",
+            "[ 6, [ 1, <1 empty item>, 3, <2 empty items>, 6 ] ]",
+        ),
+        ("const a = [1, 2, 3]; a.length = 1; a", "[ 1 ]"),
+        (
+            "[new Array(3), new Array(1, 2), Array.of(3), Array.from('ab'), Array.from({ length: 2 }, (_, i) => i)]",
+            "[ [ <3 empty items> ], [ 1, 2 ], [ 3 ], [ 'a', 'b' ], [ 0, 1 ] ]",
+        ),
+        (
+            "const a = [1]; [a.push(2, 3), a.pop(), a.shift(), a.unshift(0), a]",
+            "[ 3, 3, 1, 2, [ 0, 2 ] ]",
+        ),
+        (
+            "const a = [1,2,3,4,5]; [a.splice(1, 2, 'x'), a, a.splice(-1), a]",
+            "[ [ 2, 3 ], [ 1, 'x', 4 ], [ 5 ], [ 1, 'x', 4 ] ]",
+        ),
+        (
+            "[[1,2,3].slice(-2), [1].concat(2, [3, [4]]), [1,2,3].reverse()]",
+            "[ [ 2, 3 ], [ 1, 2, 3, [ 4 ] ], [ 3, 2, 1 ] ]",
+        ),
+        (
+            "const a = [1,2,3,4]; [a.map(x => x * 2), a.filter(x => x % 2), a.reduce((s, x) => s + x), a.reduceRight((s, x) => s + x, '')]",
+            "[ [ 2, 4, 6, 8 ], [ 1, 3 ], 10, '4321' ]",
+        ),
+        (
+            "const a = [5,6,7]; [a.find(x => x > 5), a.findIndex(x => x > 9), a.some(x => x === 7), a.every(x => x > 5), a.findLast(x => x < 7)]",
+            "[ 6, -1, true, false, 6 ]",
+        ),
+        (
+            "[[NaN].includes(NaN), [NaN].indexOf(NaN), [1,2,1].lastIndexOf(1), [1,2].indexOf(2), [1,2,3].at(-1)]",
+            "[ true, -1, 2, 1, 3 ]",
+        ),
+        (
+            "[[1,[2,[3,[4]]]].flat(), [1,[2,[3]]].flat(Infinity), [1,2].flatMap(x => [x, x]), [0,0,0].fill(1, 1)]",
+            "[ [ 1, 2, [ 3, [Array] ] ], [ 1, 2, 3 ], [ 1, 1, 2, 2 ], [ 0, 1, 1 ] ]",
+        ),
+        (
+            "const r = []; [1,,3].forEach((v, i, a) => r.push(v, i)); r",
+            "[ 1, 0, 3, 2 ]",
+        ),
+        ("const a = [1]; a.forEach(v => a.push(v)); a", "[ 1, 1 ]"),
+        (
+            "const a = [[2,'b'], [1,'a'], [2,'a'], [1,'b']]; a.sort((x, y) => x[0] - y[0]).map(p => p.join('')).join()",
+            "'1a,1b,2b,2a'",
+        ),
+        (
+            "[3,1,2].sort(() => NaN).length + [3,1,2].sort(() => -1).length + [3,1,2].sort(() => 1).length",
+            "9",
+        ),
+        (
+            "const a = [3,1,2]; a.sort((x, y) => { a.length = 0; return x - y }); a",
+            "[ 1, 2, 3 ]",
+        ),
+        (
+            "const a = []; a.push(a, 1); [a.join(), String(a)]",
+            "[ ',1', ',1' ]",
+        ),
+        ("[...[1,2], ...'ab', 3]", "[ 1, 2, 'a', 'b', 3 ]"),
+        ("Math.max(...[1, 9, 3])", "9"),
+        (
+            "[Array.isArray([]), [] instanceof Array, [1,2].toString(), [null, undefined, 1].join('-')]",
+            "[ true, true, '1,2', '--1' ]",
+        ),
+    ]);
+    throws(&[
+        (
+            "[].reduce(x => x)",
+            "TypeError: nothing to reduce, and no first value given",
+        ),
+        (
+            "new Array(-1)",
+            "RangeError: not a length an array can have",
+        ),
+        ("new Array(1e9)", "RangeError: the array is too long"),
+        (
+            "const a = []; a[1e8] = 1",
+            "RangeError: the array is too long",
+        ),
+        ("[1].map(2)", "TypeError: this method needs a function"),
+        (
+            "Array.prototype.push.call({}, 1)",
+            "TypeError: this method changes an array, and needs one it may change",
+        ),
+        (
+            "Object.freeze([1]).push(2)",
+            "TypeError: this method changes an array, and needs one it may change",
+        ),
+        (
+            "for (const x of { a: 1 }) {}",
+            "TypeError: this value cannot be looped over with `of` or spread",
+        ),
+    ]);
+}
+
+#[test]
+fn strings() {
+    check(&[
+        (
+            "const s = 'Hello'; [s.length, s[1], s.charAt(9), s.charCodeAt(0), s.at(-1)]",
+            "[ 5, 'e', '', 72, 'o' ]",
+        ),
+        (
+            "const s = 'abcabc'; [s.indexOf('c'), s.lastIndexOf('a'), s.lastIndexOf('c', 4), s.includes('ca'), s.startsWith('ab'), s.endsWith('bc')]",
+            "[ 2, 3, 2, true, true, true ]",
+        ),
+        (
+            "['abcde'.slice(1, -1), 'abcde'.substring(3, 1), 'abcde'.substr(-2, 1)]",
+            "[ 'bcd', 'bc', 'd' ]",
+        ),
+        (
+            "['  x '.trim(), 'Ab'.toUpperCase(), 'Ab'.toLowerCase(), '-'.repeat(3), '5'.padStart(3, '0'), 'a'.padEnd(4, 'bc')]",
+            "[ 'x', 'AB', 'ab', '---', '005', 'abcb' ]",
+        ),
+        (
+            "['a,b,'.split(','), 'ab'.split(''), 'abc'.split(), 'a b c'.split(' ', 2)]",
+            "[ [ 'a', 'b', '' ], [ 'a', 'b' ], [ 'abc' ], [ 'a', 'b' ] ]",
+        ),
+        (
+            "['aXbXc'.replace('X', '-'), 'aXbXc'.replaceAll('X', m => m + m), 'ab'.replaceAll('', '.'), 'abc'.replace('b', '[$`$&$\\'$$]')]",
+            "[ 'a-bXc', 'aXXbXXc', '.a.b.', 'a[abc$]c' ]",
+        ),
+        (
+            "['😀'.length, [...'😀'].length, '😀'.codePointAt(0), String.fromCharCode(104, 105), String.fromCodePoint(128512)]",
+            "[ 2, 1, 128512, 'hi', '😀' ]",
+        ),
+        ("'a' < 'b' && 'abc'.localeCompare('abd') < 0", "true"),
+        (
+            "let s = ''; for (let i = 0; i < 2000; i++) s += 'x'; s.length",
+            "2000",
+        ),
+    ]);
+    throws(&[
+        ("'x'.repeat(-1)", "RangeError: not a count to repeat"),
+        ("'x'.repeat(1e9)", "RangeError: the string is too long"),
+        ("'x'.padStart(1e10)", "RangeError: the string is too long"),
+        (
+            "'a'.split(/,/)",
+            "TypeError: regular expressions are not supported yet",
+        ),
+        (
+            "/a/.test('a')",
+            "TypeError: regular expressions are not supported yet",
+        ),
+    ]);
+}
+
+#[test]
+fn globals_persist_between_runs_and_console_writes() {
+    let written = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut realm = Realm::new();
+    let into = written.clone();
+    realm.on_console(move |level, line| into.lock().unwrap().push(format!("{level:?} {line}")));
+    realm
+        .run("var a = 1; let b = 2; const c = 3; function d() { return a + b + c }")
+        .unwrap();
+    assert_eq!(realm.run("d()"), Ok("6".to_owned()));
+    realm
+        .run("console.log('n', 1, [ 'x' ], null, Math.abs); console.error(new Error('bad'))")
+        .unwrap();
+    assert_eq!(
+        *written.lock().unwrap(),
+        ["Log n 1 [ 'x' ] null [Function: abs]", "Error Error: bad"]
+    );
+    // A script that cannot start changes nothing.
+    assert!(realm.run("a = 100; let b = 5").is_err());
+    assert_eq!(realm.run("a"), Ok("1".to_owned()));
+    // One that fails part way keeps what it did.
+    assert!(realm.run("a = 7; nothing()").is_err());
+    assert_eq!(realm.run("a"), Ok("7".to_owned()));
+}
+
+#[test]
+fn errors_name_the_line() {
+    let at = |source| match Realm::new().run(source) {
+        Err(ScriptError::Thrown { line, .. }) => line,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(at("var a;\n\na.b"), 3);
+    assert_eq!(at("function f() {\n throw 1\n}\nf()"), 2);
+    // A call that returns does not leave its line behind.
+    assert_eq!(at("function f() {\n\n\n return 1\n}\nf() + missing"), 6);
+}
+
+#[test]
+fn loops_give_their_scopes_back() {
+    // Each turn of these has variables of its own that nothing keeps.
+    let long = "function f(x) { let y = x; return y } let s = 0;
+        for (let i = 0; i < 200000; i++) { const twice = f(i) * 2; s += twice } s";
+    let mut realm = Realm::with_limits(Limits {
+        memory: 8 * 1024 * 1024,
+        ..Limits::default()
+    });
+    assert_eq!(realm.run(long), Ok("39999800000".to_owned()));
+}
+
+#[test]
+fn runaway_scripts_are_stopped() {
+    let limits = Limits {
+        steps: 100_000,
+        memory: 8 * 1024 * 1024,
+        calls: 500,
+    };
+    let stopped = |source: &str, wanted| {
+        let mut realm = Realm::with_limits(limits);
+        match realm.run(source) {
+            Err(ScriptError::Stopped { limit, .. }) => assert_eq!(limit, wanted, "{source}"),
+            other => panic!("{source}: {other:?}"),
+        }
+        // The realm goes on working.
+        assert_eq!(realm.run("1 + 1"), Ok("2".to_owned()), "{source}");
+    };
+    stopped("for (;;) {}", Limit::Steps);
+    stopped(
+        "while (true) { try { while (true) {} } catch (e) {} finally { continue } }",
+        Limit::Steps,
+    );
+    stopped(
+        "Array.prototype.indexOf.call({ length: 1e15 }, 1)",
+        Limit::Steps,
+    );
+    stopped("Array.from({ length: 1e6 })", Limit::Steps);
+    let mut realm = Realm::with_limits(Limits {
+        steps: 100_000_000,
+        ..limits
+    });
+    for source in [
+        "const all = []; for (;;) all.push({ a: 1 })",
+        "const all = []; let s = 'x'.repeat(100000); for (;;) all.push(s + all.length)",
+    ] {
+        match realm.run(source) {
+            Err(ScriptError::Stopped {
+                limit: Limit::Memory,
+                ..
+            }) => {}
+            other => panic!("{source}: {other:?}"),
+        }
+        realm = Realm::with_limits(Limits {
+            steps: 100_000_000,
+            ..limits
+        });
+    }
+}
+
+#[test]
+fn recursion_ends_in_an_error_and_not_a_crash() {
+    let deep = [
+        "function f() { f() } f()",
+        "function f() { return [1].map(f) } f()",
+        "const o = { get x() { return this.x } }; o.x",
+        "const o = { toString() { return o + '' } }; o + ''",
+        "let a = []; for (let i = 0; i < 100000; i++) a = [a]; String(a)",
+        "let a = []; for (let i = 0; i < 100000; i++) a = [a]; a.flat(Infinity)",
+        "let f = x => x; for (let i = 0; i < 100000; i++) f = f.bind(); f(1)",
+        "let F = function () {}; for (let i = 0; i < 100000; i++) F = F.bind(); new F()",
+        "let F = function () {}; for (let i = 0; i < 100000; i++) F = F.bind(); ({}) instanceof F",
+        "function f() { try { f() } finally { f() } } f()",
+    ];
+    for source in deep {
+        let mut realm = Realm::with_limits(Limits {
+            steps: 2_000_000,
+            ..Limits::default()
+        });
+        match realm.run(source) {
+            Err(ScriptError::Thrown { message, .. }) => {
+                assert!(
+                    message.contains("too much recursion"),
+                    "{source}: {message}"
+                );
+            }
+            Err(ScriptError::Stopped { .. }) => {}
+            other => panic!("{source}: {other:?}"),
+        }
+    }
+    // Deep, but not too deep.
+    check(&[(
+        "function f(n) { return n ? f(n - 1) + 1 : 0 } f(1000)",
+        "1000",
+    )]);
+    // The tallest expression the parser allows, at the bottom of a recursion.
+    let tall = format!(
+        "function f(n) {{ return n ? f(n - 1) : 0{} }} f(2000)",
+        " + 1".repeat(1900)
+    );
+    check(&[(&tall, "1900")]);
+    let caught = "let n = 0; function f() { n++; f() } try { f() } catch (e) { [e.name, n > 100] }";
+    check(&[(caught, "[ 'RangeError', true ]")]);
+}

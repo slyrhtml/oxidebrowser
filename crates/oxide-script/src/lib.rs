@@ -1,26 +1,46 @@
-//! Oxide Script, Oxide's own JavaScript engine. So far it reads scripts into a
-//! syntax tree; nothing is run yet.
+//! Oxide Script, Oxide's own JavaScript engine: a parser and a tree-walking
+//! interpreter.
+//!
+//! ```
+//! let mut realm = oxide_script::Realm::new();
+//! assert_eq!(realm.run("[1, 2, 3].map(n => n * n)"), Ok("[ 1, 4, 9 ]".to_owned()));
+//! ```
 //!
 //! It understands a subset of the language: the expressions and statements of
-//! ES5 with labels, getters and setters, regular expression literals (whose
-//! patterns are kept, not checked), `let` and `const`, arrow functions,
+//! ES5 with labels, getters and setters, `let` and `const`, arrow functions,
 //! template literals, default and rest parameters, spread, shorthand and
 //! computed object keys, methods, `**`, `?.`, `??` and the logical
-//! assignments.
+//! assignments. Of the standard library there is the everyday part of
+//! `Object`, `Function`, `Array`, `String`, `Number`, `Boolean`, `Math`, the
+//! errors and `console`.
 //!
 //! Not yet read, and reported as such: classes, destructuring, `async` and
 //! `await`, generators, modules, `with`, tagged templates, `BigInt`, private
-//! names and escapes in identifiers. Some errors the standard requires before
-//! a script runs, such as declaring a `let` name twice, are not reported yet.
+//! names and escapes in identifiers. Regular expression literals are read but
+//! match nothing. There is no `JSON`, `Date`, `Map`, `Set`, `Promise`,
+//! `Symbol` or `eval`. Some errors the standard requires before a script runs,
+//! such as declaring a `let` name twice in a function, are not reported.
+//!
+//! Scripts are stopped when they run too long or hold too much; see
+//! [`Limits`]. Nothing is collected: what a realm makes, it keeps.
 
 mod ast;
+mod builtins;
+mod eval;
 mod lexer;
+mod ops;
 mod parser;
+mod property;
+mod realm;
+#[cfg(test)]
+mod runs;
 #[cfg(test)]
 mod tests;
+mod value;
 
 pub use ast::*;
 pub use parser::parse;
+pub use realm::{Level, Limit, Limits, Realm, ScriptError};
 
 /// Why a script could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]

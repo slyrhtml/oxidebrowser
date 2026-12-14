@@ -11,6 +11,10 @@ pub type Text = Arc<[u16]>;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Program {
     pub body: Vec<Stmt>,
+    /// The names declared with `var` anywhere outside functions.
+    pub vars: Vec<Name>,
+    /// Whether it starts with `"use strict"`.
+    pub strict: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -114,6 +118,14 @@ pub struct Function {
     pub body: Vec<Stmt>,
     /// Arrows take `this` and `arguments` from around them.
     pub arrow: bool,
+    /// The names declared with `var` anywhere in the body, inner functions
+    /// left out.
+    pub vars: Vec<Name>,
+    /// Whether it, or what is around it, says `"use strict"`.
+    pub strict: bool,
+    /// Whether `arguments` is mentioned, here or in an arrow inside. It may say
+    /// so when it is only a property of that name.
+    pub uses_arguments: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -206,7 +218,8 @@ pub enum AssignOp {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum MemberKey {
-    Name(Name),
+    /// `object.name`.
+    Name(Text),
     Computed(Box<Expr>),
 }
 

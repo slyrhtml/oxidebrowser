@@ -105,7 +105,9 @@ fn show(e: &Expr) -> String {
         } => {
             let dot = if *optional { "?." } else { "." };
             match key {
-                MemberKey::Name(n) => format!("{}{dot}{n}", show(object)),
+                MemberKey::Name(n) => {
+                    format!("{}{dot}{}", show(object), String::from_utf16_lossy(n))
+                }
                 MemberKey::Computed(e) => format!("{}{dot}[{}]", show(object), show(e)),
             }
         }
