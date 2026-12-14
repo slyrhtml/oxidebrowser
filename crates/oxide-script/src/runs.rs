@@ -771,3 +771,78 @@ fn a_prelude_reaches_its_host_and_scripts_do_not() {
         "objects are written as text first"
     );
 }
+
+#[test]
+fn json_is_read_and_written() {
+    check(&[
+        (
+            r#"JSON.parse(' {"a": [1, -2.5e1, true, null, "x\\u0041\\n"], "b": {}} ')"#,
+            "{ a: [ 1, -25, true, null, 'xA\\n' ], b: {} }",
+        ),
+        (
+            r#"let o = JSON.parse('{"__proto__": 1, "a": 1, "a": 2}'); [o.a, Object.keys(o).length]"#,
+            "[ 2, 2 ]",
+        ),
+        (
+            "JSON.parse('[1, [2]]', (k, v) => typeof v === 'number' ? v * 10 : v)",
+            "[ 10, [ 20 ] ]",
+        ),
+        (
+            r#"JSON.stringify({ a: 1, b: [undefined, () => 1, NaN], c: undefined, d: 'q"\n', e: new Number(3) })"#,
+            r#"'{"a":1,"b":[null,null,null],"d":"q\\"\\n","e":3}'"#,
+        ),
+        (
+            "JSON.stringify({ a: [1, {}], b: [] }, null, 2)",
+            "'{\\n  \"a\": [\\n    1,\\n    {}\\n  ],\\n  \"b\": []\\n}'",
+        ),
+        (
+            "JSON.stringify({ a: 1, b: 2, c: { a: 3, z: 4 } }, ['c', 'a'])",
+            r#"'{"c":{"a":3},"a":1}'"#,
+        ),
+        (
+            "JSON.stringify({ a: { toJSON(k) { return k + '!' } }, n: 2 }, (k, v) => k === 'n' ? v + 1 : v)",
+            r#"'{"a":"a!","n":3}'"#,
+        ),
+        (
+            "[JSON.stringify(undefined), JSON.stringify('\\ud800'), JSON.stringify('😀')]",
+            r#"[ undefined, '"\\ud800"', '"😀"' ]"#,
+        ),
+    ]);
+}
+
+#[test]
+fn bad_json_is_refused() {
+    for source in [
+        "''",
+        "'{'",
+        "'[1,]'",
+        "'{a: 1}'",
+        "'01'",
+        "'1.'",
+        "'-'",
+        "'+1'",
+        "'\"\\\\x\"'",
+        "'\"\\\\u12\"'",
+        "'tru'",
+        "'1 2'",
+        "\"'a'\"",
+        "'\"\\t'",
+    ] {
+        let caught = format!("try {{ JSON.parse({source}); 'read' }} catch (e) {{ e.name }}");
+        assert_eq!(
+            Realm::new().run(&caught),
+            Ok("'SyntaxError'".to_owned()),
+            "{source}"
+        );
+    }
+    throws(&[
+        (
+            "const a = []; a.push(a); JSON.stringify(a)",
+            "TypeError: an object that contains itself has no JSON form",
+        ),
+        (
+            "JSON.parse('['.repeat(100000))",
+            "RangeError: the JSON is nested too deeply",
+        ),
+    ]);
+}

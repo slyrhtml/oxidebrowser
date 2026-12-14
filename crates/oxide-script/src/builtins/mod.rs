@@ -3,6 +3,7 @@
 mod array;
 mod console;
 mod function;
+mod json;
 mod number;
 mod object;
 mod string;
@@ -67,6 +68,7 @@ pub(crate) fn install(interp: &mut Interp) {
     string::install(interp);
     number::install(interp);
     console::install(interp);
+    json::install(interp);
     errors(interp);
 }
 
