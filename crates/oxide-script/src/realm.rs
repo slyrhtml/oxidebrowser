@@ -211,6 +211,7 @@ pub(crate) struct Protos {
     pub set: ObjectId,
     pub weak_map: ObjectId,
     pub weak_set: ObjectId,
+    pub date: ObjectId,
 }
 
 /// The errors the engine itself throws.
@@ -310,6 +311,7 @@ impl Interp {
                 set: none,
                 weak_map: none,
                 weak_set: none,
+                date: none,
             },
             limits,
             steps_left: limits.steps,

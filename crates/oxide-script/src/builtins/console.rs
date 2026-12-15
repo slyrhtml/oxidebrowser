@@ -159,6 +159,7 @@ impl Interp {
                 }
                 out.push_str(" }");
             }
+            Kind::Date(time) => out.push_str(&super::date::shown(*time)),
             Kind::Collection(held) => {
                 let (flavor, size) = (held.flavor, held.len());
                 if flavor.is_weak() {

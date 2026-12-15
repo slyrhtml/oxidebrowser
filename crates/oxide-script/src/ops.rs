@@ -247,11 +247,11 @@ impl Interp {
                 self.loose_equals(left, &right)?
             }
             (Object(_), Number(_) | String(_)) => {
-                let left = self.to_primitive(left, false)?;
+                let left = self.default_primitive(left)?;
                 self.loose_equals(&left, right)?
             }
             (Number(_) | String(_), Object(_)) => {
-                let right = self.to_primitive(right, false)?;
+                let right = self.default_primitive(right)?;
                 self.loose_equals(left, &right)?
             }
             _ => strict_equals(left, right),
@@ -280,8 +280,8 @@ impl Interp {
                 if let (Number(a), Number(b)) = (&left, &right) {
                     return Ok(Number(a + b));
                 }
-                let left = self.to_primitive(&left, false)?;
-                let right = self.to_primitive(&right, false)?;
+                let left = self.default_primitive(&left)?;
+                let right = self.default_primitive(&right)?;
                 if matches!(left, Value::String(_)) || matches!(right, Value::String(_)) {
                     let a = self.to_string(&left)?;
                     let b = self.to_string(&right)?;

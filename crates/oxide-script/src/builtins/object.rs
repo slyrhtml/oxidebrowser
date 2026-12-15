@@ -184,6 +184,7 @@ fn methods(interp: &mut Interp, prototype: ObjectId) {
                 Kind::Arguments => "Arguments",
                 Kind::Error => "Error",
                 Kind::RegExp(_) => "RegExp",
+                Kind::Date(_) => "Date",
                 Kind::Collection(held) => held.flavor.class(),
                 Kind::Namespace(_) => "Module",
                 Kind::Boxed(Value::Boolean(_)) => "Boolean",

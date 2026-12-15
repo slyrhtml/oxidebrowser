@@ -3,6 +3,7 @@
 mod array;
 mod collection;
 mod console;
+mod date;
 mod function;
 mod json;
 mod number;
@@ -64,6 +65,7 @@ pub(crate) fn install(interp: &mut Interp) {
         set: object,
         weak_map: object,
         weak_set: object,
+        date: object,
     };
     interp.global = interp.plain();
 
@@ -82,6 +84,7 @@ pub(crate) fn install(interp: &mut Interp) {
     json::install(interp);
     promise::install(interp);
     collection::install(interp);
+    date::install(interp);
     regexp::install(interp);
     errors(interp);
 }

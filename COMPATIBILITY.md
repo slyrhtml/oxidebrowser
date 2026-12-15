@@ -46,7 +46,21 @@ pattern is reported when the script reaches it, not before it runs, and
 **Built in.** `Object`, `Function` (`call`, `apply`, `bind`), `Array`, `String`,
 `Number`, `Boolean`, `Math`, `Error` and its four usual kinds, `parseInt`,
 `parseFloat`, `isNaN`, `isFinite`, `JSON`, `Promise`, `Map`, `Set`, `WeakMap`, `WeakSet`,
-`queueMicrotask` and `console`. These are not complete.
+`Date`, `queueMicrotask` and `console`. These are not complete.
+
+**Dates.** `new Date()` from nothing, a number, a date, a string or parts, `Date()`,
+`Date.now`, `Date.parse`, `Date.UTC`, every getter and setter and `toJSON`,
+`toISOString`, `toString` and its kin. There is no time zone data, so
+**local time is UTC**: `getHours` and `getUTCHours` agree and
+`getTimezoneOffset` is 0. Strings are read as ISO 8601 (`2026-12-15`,
+`2026-12-15T12:00:00+05:00`, with `Z` or a zone, `T` or a space), or as
+`toString` and `toUTCString` write them, or as `Dec 15, 2026 3:30 PM`,
+`15 December 2026` or `12/15/2026` (month first) are written; anything else is
+`NaN`. This reading is Oxide's own and is looser in places and stricter in
+others than any browser's, and there is no guarantee that odd strings come out
+as they do there. `toLocaleString` and its two kin write as US English does
+(`12/15/2026, 3:30:00 PM`) and ignore the locale and options they are given.
+`Intl`, `Symbol.toPrimitive` and `getYear` are missing.
 
 **Maps and sets** keep entries in the order added and treat keys as the standard
 does (`NaN` is one key, `-0` is `0`). They can be looped over with `of`, spread,
@@ -58,7 +72,7 @@ missing. Weak collections hold only objects, and as nothing is garbage
 collected, they hold their keys as long as the realm lives. `new Map(entries)`
 puts entries in itself, not through a `set` a subclass has replaced.
 
-**Missing.** `Date`, `Symbol`, iterators of your own, `eval` and the
+**Missing.** `Symbol`, iterators of your own, `eval` and the
 `Function` constructor.
 
 **Not read at all**, and reported as such: generators, `for await`, `await`

@@ -278,6 +278,8 @@ pub(crate) enum Kind {
     Promise(Box<PromiseData>),
     /// A `Map`, `Set`, `WeakMap` or `WeakSet`.
     Collection(Box<Collection>),
+    /// A `Date`: milliseconds since 1970, or `NaN`.
+    Date(f64),
     /// What `import * as` gives: a module's exports, in the order of their
     /// names.
     Namespace(Vec<(Text, Member)>),
