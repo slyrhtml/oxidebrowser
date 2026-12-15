@@ -18,6 +18,10 @@ pub(crate) struct ObjectId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ScopeId(pub u32);
 
+/// A symbol, named by its place in the realm's list of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct SymbolId(pub u32);
+
 #[derive(Debug, Clone)]
 pub(crate) enum Value {
     Undefined,
@@ -25,6 +29,7 @@ pub(crate) enum Value {
     Boolean(bool),
     Number(f64),
     String(Text),
+    Symbol(SymbolId),
     Object(ObjectId),
 }
 

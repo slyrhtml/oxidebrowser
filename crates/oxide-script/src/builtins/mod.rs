@@ -11,9 +11,11 @@ mod object;
 mod promise;
 mod regexp;
 mod string;
+mod symbol;
 
 pub(crate) use collection::Collection;
 pub(crate) use promise::{JOB_BYTES, Job, PromiseData, Reaction, State};
+pub(crate) use symbol::{Symbols, TO_PRIMITIVE, TO_STRING_TAG, key_of, symbol_in};
 
 use crate::{
     ast::Text,
@@ -66,6 +68,7 @@ pub(crate) fn install(interp: &mut Interp) {
         weak_map: object,
         weak_set: object,
         date: object,
+        symbol: object,
     };
     interp.global = interp.plain();
 
@@ -75,6 +78,7 @@ pub(crate) fn install(interp: &mut Interp) {
     interp.constant(global, "Infinity", Value::Number(f64::INFINITY));
     interp.hidden(global, "globalThis", Value::Object(global));
 
+    symbol::install(interp);
     object::install(interp);
     function::install(interp);
     array::install(interp);

@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use super::State;
+use super::{State, symbol_in};
 use crate::{
     eval::Eval,
     ops::number_to_string,
@@ -91,6 +91,7 @@ impl Interp {
                 out.push_str("-0");
             }
             Value::Number(value) => out.push_str(&number_to_string(*value)),
+            Value::Symbol(symbol) => out.push_str(&self.symbol_text(*symbol)),
             Value::String(units) => quote(out, units),
             Value::Object(id) if inside.contains(id) => out.push_str("[Circular]"),
             Value::Object(id) => {
@@ -199,6 +200,7 @@ impl Interp {
                 let value = value.clone();
                 let class = match value {
                     Value::String(_) => "String",
+                    Value::Symbol(_) => "Symbol",
                     Value::Number(_) => "Number",
                     _ => "Boolean",
                 };
@@ -296,6 +298,14 @@ impl Interp {
                 break;
             }
             let bare = lossy(&key);
+            if let Some(symbol) = symbol_in(&key) {
+                let _ = write!(items.out, "[{}]: ", self.symbol_text(symbol));
+                match slot {
+                    Slot::Data(value) => self.show(items.out, &value, inside),
+                    Slot::Accessor { .. } => items.out.push_str("[Accessor]"),
+                }
+                continue;
+            }
             let plain = bare.starts_with(|c: char| !c.is_ascii_digit())
                 && bare
                     .chars()

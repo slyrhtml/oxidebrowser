@@ -10,7 +10,7 @@ use std::{
 use crate::{
     SyntaxError,
     ast::{Name, TemplateStrings, Text},
-    builtins::{self, JOB_BYTES, Job, Reaction, State},
+    builtins::{self, JOB_BYTES, Job, Reaction, State, Symbols},
     eval::{Abort, Eval},
     host::{Host, HostValue},
     modules::{Record, Wanted},
@@ -212,6 +212,7 @@ pub(crate) struct Protos {
     pub weak_map: ObjectId,
     pub weak_set: ObjectId,
     pub date: ObjectId,
+    pub symbol: ObjectId,
 }
 
 /// The errors the engine itself throws.
@@ -248,6 +249,8 @@ pub(crate) struct Interp {
     pub random: u64,
     /// The value of the last expression statement run outside functions.
     pub last: Value,
+    /// The symbols there are.
+    pub symbols: Symbols,
     /// Names already turned into property keys.
     keys: HashMap<Name, Text>,
     /// Patterns already compiled, by their text and flags.
@@ -312,6 +315,7 @@ impl Interp {
                 weak_map: none,
                 weak_set: none,
                 date: none,
+                symbol: none,
             },
             limits,
             steps_left: limits.steps,
@@ -323,6 +327,7 @@ impl Interp {
             joining: Vec::new(),
             random: 1,
             last: Value::Undefined,
+            symbols: Symbols::default(),
             keys: HashMap::new(),
             regexps: HashMap::new(),
             host: None,

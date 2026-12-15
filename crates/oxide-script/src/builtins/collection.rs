@@ -65,6 +65,7 @@ enum Key {
     /// The bits of the number, with `-0` as `0` and every `NaN` as one.
     Number(u64),
     String(Text),
+    Symbol(crate::value::SymbolId),
     Object(ObjectId),
 }
 
@@ -78,6 +79,7 @@ impl Key {
             Value::Number(n) if *n == 0.0 => Key::Number(0),
             Value::Number(n) => Key::Number(n.to_bits()),
             Value::String(units) => Key::String(units.clone()),
+            Value::Symbol(id) => Key::Symbol(*id),
             Value::Object(id) => Key::Object(*id),
         }
     }

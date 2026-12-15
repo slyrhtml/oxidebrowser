@@ -762,7 +762,7 @@ async fn property_key(running: &mut Running, frame: &mut Frame, key: &Key) -> Ev
         Key::Fixed(key) => Ok(key.clone()),
         Key::Computed(expr) => {
             let value = eval(running, frame, expr).await?;
-            running.interp.to_string(&value)
+            running.interp.property_key(&value)
         }
         // Only a class has these, and its keys cannot wait.
         Key::Private(_) => running.interp.eval_property_key(frame, key),

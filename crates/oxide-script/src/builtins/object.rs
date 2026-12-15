@@ -1,12 +1,12 @@
 //! `Object` and `Object.prototype`.
 
-use super::arg;
+use super::{TO_STRING_TAG, arg, key_of};
 use crate::{
     ast::Text,
     eval::Eval,
     ops::strict_equals,
     realm::Interp,
-    value::{Kind, Native, NativeFn, ObjectId, Property, Slot, Value, text},
+    value::{Kind, Native, NativeFn, ObjectId, Property, Slot, Value, lossy, text},
 };
 
 pub(super) fn install(interp: &mut Interp) {
@@ -46,6 +46,18 @@ pub(super) fn install(interp: &mut Interp) {
         let names = keys.into_iter().map(|key| Some(Value::String(key)));
         Ok(Value::Object(interp.array(names.collect())))
     });
+    interp.method(
+        object,
+        "getOwnPropertySymbols",
+        1,
+        |interp, _, arguments| {
+            let id = interp.to_object(&arg(arguments, 0))?;
+            let keys = interp.own_symbols(id, false);
+            let symbols = keys.iter().map(|key| Some(interp.key_value(key)));
+            let symbols = symbols.collect();
+            Ok(Value::Object(interp.array(symbols)))
+        },
+    );
     interp.method(object, "assign", 2, assign);
     interp.method(object, "create", 2, |interp, _, arguments| {
         let proto = match arg(arguments, 0) {
@@ -73,7 +85,7 @@ pub(super) fn install(interp: &mut Interp) {
         let Value::Object(id) = arg(arguments, 0) else {
             return Err(interp.type_error("a property is defined on an object"));
         };
-        let key = interp.to_string(&arg(arguments, 1))?;
+        let key = interp.property_key(&arg(arguments, 1))?;
         define_property(interp, id, key, &arg(arguments, 2))?;
         Ok(Value::Object(id))
     });
@@ -111,7 +123,7 @@ pub(super) fn install(interp: &mut Interp) {
     });
     interp.method(object, "hasOwn", 2, |interp, _, arguments| {
         let id = interp.to_object(&arg(arguments, 0))?;
-        let key = interp.to_string(&arg(arguments, 1))?;
+        let key = interp.property_key(&arg(arguments, 1))?;
         Ok(Value::Boolean(interp.get_own(id, &key).is_some()))
     });
     interp.method(object, "is", 2, |_, _, arguments| {
@@ -142,7 +154,7 @@ pub(super) fn install(interp: &mut Interp) {
 
 fn methods(interp: &mut Interp, prototype: ObjectId) {
     interp.method(prototype, "hasOwnProperty", 1, |interp, this, arguments| {
-        let key = interp.to_string(&arg(arguments, 0))?;
+        let key = interp.property_key(&arg(arguments, 0))?;
         let id = interp.to_object(&this)?;
         Ok(Value::Boolean(interp.get_own(id, &key).is_some()))
     });
@@ -151,7 +163,7 @@ fn methods(interp: &mut Interp, prototype: ObjectId) {
         "propertyIsEnumerable",
         1,
         |interp, this, arguments| {
-            let key = interp.to_string(&arg(arguments, 0))?;
+            let key = interp.property_key(&arg(arguments, 0))?;
             let id = interp.to_object(&this)?;
             let listed = interp.get_own(id, &key).is_some_and(|p| p.enumerable);
             Ok(Value::Boolean(listed))
@@ -178,6 +190,7 @@ fn methods(interp: &mut Interp, prototype: ObjectId) {
             Value::Boolean(_) => "Boolean",
             Value::Number(_) => "Number",
             Value::String(_) => "String",
+            Value::Symbol(_) => "Symbol",
             Value::Object(id) => match &interp.object(*id).kind {
                 Kind::Array(_) => "Array",
                 Kind::Closure(_) | Kind::Native(_) | Kind::Bound(_) => "Function",
@@ -190,9 +203,16 @@ fn methods(interp: &mut Interp, prototype: ObjectId) {
                 Kind::Boxed(Value::Boolean(_)) => "Boolean",
                 Kind::Boxed(Value::Number(_)) => "Number",
                 Kind::Boxed(Value::String(_)) => "String",
+                Kind::Boxed(Value::Symbol(_)) => "Symbol",
                 _ => "Object",
             },
         };
+        let mut class = class.to_owned();
+        if let Value::Object(id) = &this
+            && let Value::String(tag) = interp.get(*id, &key_of(TO_STRING_TAG))?
+        {
+            class = lossy(&tag);
+        }
         Ok(Value::str(&format!("[object {class}]")))
     });
     interp.method(prototype, "toLocaleString", 0, |interp, this, _| {
@@ -255,7 +275,9 @@ fn assign(interp: &mut Interp, _: Value, arguments: &[Value]) -> Eval<Value> {
             continue;
         }
         let source = interp.to_object(source)?;
-        for key in interp.own_keys(source, true)? {
+        let mut keys = interp.own_keys(source, true)?;
+        keys.extend(interp.own_symbols(source, true));
+        for key in keys {
             interp.step(1)?;
             let value = interp.get(source, &key)?;
             interp.set(target, key, value, true)?;
@@ -369,7 +391,7 @@ fn define_property(interp: &mut Interp, id: ObjectId, key: Text, description: &V
 
 fn descriptor(interp: &mut Interp, _: Value, arguments: &[Value]) -> Eval<Value> {
     let id = interp.to_object(&arg(arguments, 0))?;
-    let key = interp.to_string(&arg(arguments, 1))?;
+    let key = interp.property_key(&arg(arguments, 1))?;
     let Some(property) = interp.get_own(id, &key) else {
         return Ok(Value::Undefined);
     };

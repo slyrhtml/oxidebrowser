@@ -345,7 +345,7 @@ impl Writer {
             value = inner.clone();
         }
         Ok(match value {
-            Value::Undefined => None,
+            Value::Undefined | Value::Symbol(_) => None,
             value if interp.is_callable(&value) => None,
             value => Some(value),
         })
@@ -354,7 +354,7 @@ impl Writer {
     fn write(&mut self, interp: &mut Interp, value: Value) -> Eval<()> {
         interp.step(1)?;
         match value {
-            Value::Undefined | Value::Null => self.raw(interp, "null"),
+            Value::Undefined | Value::Null | Value::Symbol(_) => self.raw(interp, "null"),
             Value::Boolean(value) => self.raw(interp, if value { "true" } else { "false" }),
             Value::Number(number) if number.is_finite() => {
                 self.raw(interp, &number_to_string(number))

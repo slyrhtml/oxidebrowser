@@ -51,6 +51,8 @@ mod regexp_tests;
 #[cfg(test)]
 mod runs;
 #[cfg(test)]
+mod symbol_tests;
+#[cfg(test)]
 mod tests;
 mod value;
 

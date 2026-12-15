@@ -56,6 +56,9 @@ impl Interp {
             Value::Null => HostValue::Null,
             Value::Boolean(value) => HostValue::Boolean(*value),
             Value::Number(value) => HostValue::Number(*value),
+            Value::Symbol(_) => {
+                return Err(self.type_error("only plain values can be passed here"));
+            }
             Value::String(units) => {
                 self.weigh(value)?;
                 HostValue::String(lossy(units))

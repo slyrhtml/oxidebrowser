@@ -86,6 +86,7 @@ pub(super) fn install(interp: &mut Interp) {
         call: |interp, _, arguments| {
             Ok(match arguments.first() {
                 None => Value::str(""),
+                Some(Value::Symbol(symbol)) => Value::str(&interp.symbol_text(*symbol)),
                 Some(value) => Value::String(interp.to_string(value)?),
             })
         },

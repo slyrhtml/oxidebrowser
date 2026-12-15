@@ -1322,7 +1322,7 @@ impl Interp {
             }
             Key::Computed(expr) => {
                 let value = self.eval(frame, expr)?;
-                self.to_string(&value)
+                self.property_key(&value)
             }
         }
     }
@@ -1345,7 +1345,7 @@ impl Interp {
             function: function.clone(),
             scope,
             this,
-            name,
+            name: self.function_name(name),
             home: None,
             class: None,
         };
@@ -1594,7 +1594,7 @@ impl Interp {
     fn eval_super_member(&mut self, frame: &mut Frame, key: &MemberKey) -> Eval<(Value, Value)> {
         let this = self.this_of(frame)?;
         let key = self.eval_key(frame, key)?;
-        let key = self.to_string(&key)?;
+        let key = self.property_key(&key)?;
         let above = frame.home.and_then(|home| self.object(home).proto);
         let value = match above {
             Some(above) => self.get_from(above, &key, &this)?,
@@ -1655,7 +1655,7 @@ impl Interp {
                     return Err(Abort::ShortCircuit);
                 }
                 let key = self.eval_key(frame, key)?;
-                let key = self.to_string(&key)?;
+                let key = self.property_key(&key)?;
                 let id = self.to_object(&base)?;
                 let deleted = self.delete(id, &key);
                 if !deleted && frame.strict {

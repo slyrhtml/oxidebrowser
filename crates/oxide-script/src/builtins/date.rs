@@ -579,9 +579,7 @@ impl Interp {
     /// What an object stands for where either a number or a string would do:
     /// a string for a date, a number for the rest.
     pub(crate) fn default_primitive(&mut self, value: &Value) -> Eval<Value> {
-        let date =
-            matches!(value, Value::Object(id) if matches!(self.object(*id).kind, Kind::Date(_)));
-        self.to_primitive(value, date)
+        self.primitive_with(value, "default")
     }
 }
 
