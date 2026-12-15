@@ -159,6 +159,41 @@ impl Interp {
                 }
                 out.push_str(" }");
             }
+            Kind::Collection(held) => {
+                let (flavor, size) = (held.flavor, held.len());
+                if flavor.is_weak() {
+                    let _ = write!(out, "{} {{ <items unknown> }}", flavor.class());
+                    return;
+                }
+                let _ = write!(out, "{}({size})", flavor.class());
+                if deep {
+                    out.push_str(" [...]");
+                    return;
+                }
+                let mut shown = Vec::new();
+                let mut from = 0;
+                while shown.len() <= ITEMS
+                    && let Some((number, key, value)) = held.next_from(from)
+                {
+                    from = number + 1;
+                    shown.push((key.clone(), value.clone()));
+                }
+                out.push(' ');
+                let mut items = List::new(out, "{", "}");
+                for (at, (key, value)) in shown.into_iter().enumerate() {
+                    items.next();
+                    if at == ITEMS {
+                        items.out.push_str("...");
+                        break;
+                    }
+                    self.show(items.out, &key, inside);
+                    if flavor.has_values() {
+                        items.out.push_str(" => ");
+                        self.show(items.out, &value, inside);
+                    }
+                }
+                items.end();
+            }
             Kind::Boxed(value) => {
                 let value = value.clone();
                 let class = match value {

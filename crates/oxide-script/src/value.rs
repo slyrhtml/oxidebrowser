@@ -6,7 +6,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use crate::{
     ast::{Function, Name, Text},
-    builtins::PromiseData,
+    builtins::{Collection, PromiseData},
     eval::Eval,
     realm::Interp,
     regexp::Regex,
@@ -276,6 +276,8 @@ pub(crate) enum Kind {
     Boxed(Value),
     RegExp(Arc<Regex>),
     Promise(Box<PromiseData>),
+    /// A `Map`, `Set`, `WeakMap` or `WeakSet`.
+    Collection(Box<Collection>),
     /// What `import * as` gives: a module's exports, in the order of their
     /// names.
     Namespace(Vec<(Text, Member)>),

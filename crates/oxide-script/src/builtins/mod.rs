@@ -1,6 +1,7 @@
 //! The globals every realm starts with.
 
 mod array;
+mod collection;
 mod console;
 mod function;
 mod json;
@@ -10,6 +11,7 @@ mod promise;
 mod regexp;
 mod string;
 
+pub(crate) use collection::Collection;
 pub(crate) use promise::{JOB_BYTES, Job, PromiseData, Reaction, State};
 
 use crate::{
@@ -58,6 +60,10 @@ pub(crate) fn install(interp: &mut Interp) {
         reference_error,
         syntax_error,
         promise: object,
+        map: object,
+        set: object,
+        weak_map: object,
+        weak_set: object,
     };
     interp.global = interp.plain();
 
@@ -75,6 +81,7 @@ pub(crate) fn install(interp: &mut Interp) {
     console::install(interp);
     json::install(interp);
     promise::install(interp);
+    collection::install(interp);
     regexp::install(interp);
     errors(interp);
 }

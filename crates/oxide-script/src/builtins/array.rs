@@ -101,6 +101,13 @@ impl Interp {
             self.charge(characters.len() * 32);
             return Ok(characters);
         }
+        if let Value::Object(id) = source
+            && matches!(&self.object(*id).kind, Kind::Collection(held) if !held.flavor.is_weak())
+        {
+            let mut list = Vec::new();
+            self.spread_into(source, &mut list)?;
+            return Ok(list);
+        }
         let id = self.to_object(source)?;
         let length = self.length_of(id)?;
         self.check_elements(length)?;

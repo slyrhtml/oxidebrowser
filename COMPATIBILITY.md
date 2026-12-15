@@ -45,11 +45,21 @@ pattern is reported when the script reaches it, not before it runs, and
 
 **Built in.** `Object`, `Function` (`call`, `apply`, `bind`), `Array`, `String`,
 `Number`, `Boolean`, `Math`, `Error` and its four usual kinds, `parseInt`,
-`parseFloat`, `isNaN`, `isFinite`, `JSON`, `Promise`, `queueMicrotask` and
-`console`. These are not complete.
+`parseFloat`, `isNaN`, `isFinite`, `JSON`, `Promise`, `Map`, `Set`, `WeakMap`, `WeakSet`,
+`queueMicrotask` and `console`. These are not complete.
 
-**Missing.** `Date`, `Map`, `Set`, `Symbol`, iterators of
-your own, `eval` and the `Function` constructor.
+**Maps and sets** keep entries in the order added and treat keys as the standard
+does (`NaN` is one key, `-0` is `0`). They can be looped over with `of`, spread,
+destructured and given to `Array.from`, `Object.fromEntries` and the
+constructors, and a loop sees entries added while it runs. As there are no
+iterators, `keys`, `values` and `entries` give arrays, not iterators, so they
+are copies. The newer set methods (`union` and the like) and `Map.groupBy` are
+missing. Weak collections hold only objects, and as nothing is garbage
+collected, they hold their keys as long as the realm lives. `new Map(entries)`
+puts entries in itself, not through a `set` a subclass has replaced.
+
+**Missing.** `Date`, `Symbol`, iterators of your own, `eval` and the
+`Function` constructor.
 
 **Not read at all**, and reported as such: generators, `for await`, `await`
 outside an `async` function (in a module too), import attributes, `with`,

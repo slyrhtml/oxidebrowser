@@ -3,7 +3,7 @@
 use crate::{Host, HostValue, Limit, Limits, Realm, ScriptError};
 
 /// Runs each script in a realm of its own and compares what it came to.
-fn check(cases: &[(&str, &str)]) {
+pub(crate) fn check(cases: &[(&str, &str)]) {
     for (source, expected) in cases {
         match Realm::new().run(source) {
             Ok(value) => assert_eq!(value, *expected, "{source}"),
@@ -13,7 +13,7 @@ fn check(cases: &[(&str, &str)]) {
 }
 
 /// Runs each script and compares what it threw.
-fn throws(cases: &[(&str, &str)]) {
+pub(crate) fn throws(cases: &[(&str, &str)]) {
     for (source, expected) in cases {
         match Realm::new().run(source) {
             Err(ScriptError::Thrown { message, .. }) => {

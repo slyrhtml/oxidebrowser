@@ -666,7 +666,7 @@ impl Interp {
     }
 
     /// The element of an iterable at `at`, which is moved on; `None` at the
-    /// end. Arrays, strings and `arguments` are the iterables there are.
+    /// end. Arrays, strings, `arguments`, maps and sets are the iterables there are.
     fn next_of(&mut self, value: &Value, at: &mut usize) -> Eval<Option<Value>> {
         match value {
             Value::String(units) => {
@@ -694,6 +694,15 @@ impl Interp {
                 Kind::Boxed(Value::String(units)) => {
                     let string = Value::String(units.clone());
                     return self.next_of(&string, at);
+                }
+                Kind::Collection(_) => {
+                    // For these, `at` is the number of the next entry.
+                    if let Some(next) = self.next_entry(*id, *at) {
+                        return Ok(next.map(|(after, item)| {
+                            *at = after;
+                            item
+                        }));
+                    }
                 }
                 Kind::Arguments => {
                     let length = self.length_of(*id)?;

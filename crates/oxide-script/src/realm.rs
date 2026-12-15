@@ -207,6 +207,10 @@ pub(crate) struct Protos {
     pub reference_error: ObjectId,
     pub syntax_error: ObjectId,
     pub promise: ObjectId,
+    pub map: ObjectId,
+    pub set: ObjectId,
+    pub weak_map: ObjectId,
+    pub weak_set: ObjectId,
 }
 
 /// The errors the engine itself throws.
@@ -302,6 +306,10 @@ impl Interp {
                 reference_error: none,
                 syntax_error: none,
                 promise: none,
+                map: none,
+                set: none,
+                weak_map: none,
+                weak_set: none,
             },
             limits,
             steps_left: limits.steps,
@@ -455,6 +463,7 @@ impl Interp {
                     }
                     State::Fulfilled(value) | State::Rejected(value) => held += string(value),
                 },
+                Kind::Collection(collection) => held += collection.bytes(&mut string),
                 Kind::RegExp(regex) if patterns.insert(Arc::as_ptr(regex)) => {
                     held += regex.bytes();
                 }

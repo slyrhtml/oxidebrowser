@@ -31,6 +31,8 @@
 
 mod ast;
 mod builtins;
+#[cfg(test)]
+mod collection_tests;
 mod eval;
 mod host;
 mod lexer;
