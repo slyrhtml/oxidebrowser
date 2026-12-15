@@ -25,7 +25,7 @@ fn a_map_keeps_entries_in_the_order_they_were_added() {
             "[ 0, undefined, [] ]",
         ),
         (
-            "const m = new Map([['a', 1], ['b', 2]]); [m.keys(), m.values(), m.entries()]",
+            "const m = new Map([['a', 1], ['b', 2]]); [[...m.keys()], [...m.values()], [...m.entries()]]",
             "[ [ 'a', 'b' ], [ 1, 2 ], [ [ 'a', 1 ], [ 'b', 2 ] ] ]",
         ),
         (
@@ -72,7 +72,7 @@ fn a_set_holds_each_value_once() {
         ),
         ("new Set('hello')", "Set(4) { 'h', 'e', 'l', 'o' }"),
         (
-            "const s = new Set(['a', 'b']); [s.keys(), s.values(), s.entries()]",
+            "const s = new Set(['a', 'b']); [[...s.keys()], [...s.values()], [...s.entries()]]",
             "[ [ 'a', 'b' ], [ 'a', 'b' ], [ [ 'a', 'a' ], [ 'b', 'b' ] ] ]",
         ),
         ("[...new Set([1, 1, 2])].length", "2"),

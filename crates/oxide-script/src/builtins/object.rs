@@ -137,7 +137,7 @@ pub(super) fn install(interp: &mut Interp) {
     });
     interp.method(object, "fromEntries", 1, |interp, _, arguments| {
         let made = interp.plain();
-        for entry in interp.list_from(&arg(arguments, 0))? {
+        for entry in interp.iterable_list(&arg(arguments, 0))? {
             let Value::Object(pair) = entry else {
                 return Err(interp.type_error("each entry is a key and a value"));
             };

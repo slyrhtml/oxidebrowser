@@ -1,10 +1,10 @@
 //! `String` and `String.prototype`. Where a pattern is a regular expression,
 //! the work is done in `regexp.rs`.
 
-use super::{arg, array::relative, regexp};
+use super::{ITERATOR, Which, arg, array::relative, regexp};
 use crate::{
     ast::Text,
-    eval::Eval,
+    eval::{Eval, Part},
     ops::is_space,
     realm::Interp,
     value::{Kind, Native, Object, ObjectId, Value, lossy, text},
@@ -103,6 +103,19 @@ pub(super) fn install(interp: &mut Interp) {
         length: 1,
     };
     let string = interp.constructor(native, prototype);
+    interp.symbol_method(
+        prototype,
+        ITERATOR,
+        "[Symbol.iterator]",
+        0,
+        |interp, this, _| {
+            if this.is_nullish() {
+                return Err(interp.type_error("a string iterator needs a string"));
+            }
+            let string = interp.to_string(&this)?;
+            Ok(interp.new_walker(Value::String(string), Part::Values, Which::String))
+        },
+    );
     interp.method(string, "fromCharCode", 1, |interp, _, arguments| {
         let mut units = Vec::with_capacity(arguments.len());
         for value in arguments {

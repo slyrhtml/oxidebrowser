@@ -6,7 +6,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use crate::{
     ast::{Function, Name, Text},
-    builtins::{Collection, PromiseData},
+    builtins::{Collection, PromiseData, Walker},
     eval::Eval,
     realm::Interp,
     regexp::Regex,
@@ -285,6 +285,8 @@ pub(crate) enum Kind {
     Collection(Box<Collection>),
     /// A `Date`: milliseconds since 1970, or `NaN`.
     Date(f64),
+    /// An iterator the engine made.
+    Iterator(Box<Walker>),
     /// What `import * as` gives: a module's exports, in the order of their
     /// names.
     Namespace(Vec<(Text, Member)>),

@@ -5,6 +5,7 @@ mod collection;
 mod console;
 mod date;
 mod function;
+mod iterator;
 mod json;
 mod number;
 mod object;
@@ -14,8 +15,9 @@ mod string;
 mod symbol;
 
 pub(crate) use collection::Collection;
+pub(crate) use iterator::{Walker, Which};
 pub(crate) use promise::{JOB_BYTES, Job, PromiseData, Reaction, State};
-pub(crate) use symbol::{Symbols, TO_PRIMITIVE, TO_STRING_TAG, key_of, symbol_in};
+pub(crate) use symbol::{ITERATOR, Symbols, TO_PRIMITIVE, TO_STRING_TAG, key_of, symbol_in};
 
 use crate::{
     ast::Text,
@@ -69,6 +71,8 @@ pub(crate) fn install(interp: &mut Interp) {
         weak_set: object,
         date: object,
         symbol: object,
+        iterator: object,
+        walkers: [object; 5],
     };
     interp.global = interp.plain();
 
@@ -79,6 +83,7 @@ pub(crate) fn install(interp: &mut Interp) {
     interp.hidden(global, "globalThis", Value::Object(global));
 
     symbol::install(interp);
+    iterator::install(interp);
     object::install(interp);
     function::install(interp);
     array::install(interp);

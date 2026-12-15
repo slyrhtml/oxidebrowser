@@ -213,6 +213,10 @@ pub(crate) struct Protos {
     pub weak_set: ObjectId,
     pub date: ObjectId,
     pub symbol: ObjectId,
+    /// What the iterators the engine makes inherit from, and then for each
+    /// kind of list a parent of its own.
+    pub iterator: ObjectId,
+    pub walkers: [ObjectId; 5],
 }
 
 /// The errors the engine itself throws.
@@ -316,6 +320,8 @@ impl Interp {
                 weak_set: none,
                 date: none,
                 symbol: none,
+                iterator: none,
+                walkers: [none; 5],
             },
             limits,
             steps_left: limits.steps,

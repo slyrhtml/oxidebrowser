@@ -15,10 +15,10 @@
 
 use std::collections::HashMap;
 
-use super::arg;
+use super::{Which, arg};
 use crate::{
     ast::Text,
-    eval::Eval,
+    eval::{Eval, Part},
     realm::Interp,
     value::{Kind, Native, NativeFn, Object, ObjectId, Property, Slot, Value, text},
 };
@@ -227,24 +227,30 @@ pub(crate) fn install(interp: &mut Interp) {
     for on in [map, set] {
         interp.method(on, "clear", 0, clear);
         interp.method(on, "forEach", 1, for_each);
-        interp.method(on, "values", 0, |interp, this, _| {
-            list(interp, this, Part::Values)
-        });
-        interp.method(on, "entries", 0, |interp, this, _| {
-            list(interp, this, Part::Entries)
-        });
         getter(interp, on, "size", |interp, this, _| {
             let id = this_collection(interp, &this, None)?;
             Ok(Value::Number(collection(interp, id).len() as f64))
         });
     }
     interp.method(map, "keys", 0, |interp, this, _| {
-        list(interp, this, Part::Keys)
+        walk(interp, this, Part::Keys, Which::Map)
     });
-    // A set's keys are its values.
-    interp.method(set, "keys", 0, |interp, this, _| {
-        list(interp, this, Part::Values)
+    interp.method(map, "values", 0, |interp, this, _| {
+        walk(interp, this, Part::Values, Which::Map)
     });
+    interp.iterator_method(map, "entries", 0, |interp, this, _| {
+        walk(interp, this, Part::Entries, Which::Map)
+    });
+    interp.iterator_method(set, "values", 0, |interp, this, _| {
+        walk(interp, this, Part::Values, Which::Set)
+    });
+    interp.method(set, "entries", 0, |interp, this, _| {
+        walk(interp, this, Part::Entries, Which::Set)
+    });
+    // A set's keys are its values: the very same function.
+    if let Some(values) = interp.peek_method(set, "values") {
+        interp.hidden(set, "keys", values);
+    }
 }
 
 /// Makes one of the four constructors and the object its collections inherit
@@ -420,33 +426,15 @@ fn for_each(interp: &mut Interp, this: Value, arguments: &[Value]) -> Eval<Value
     }
 }
 
-#[derive(Clone, Copy)]
-enum Part {
-    Keys,
-    Values,
-    Entries,
-}
-
-/// What `keys`, `values` and `entries` give: arrays, there being no iterators.
-fn list(interp: &mut Interp, this: Value, part: Part) -> Eval<Value> {
+/// What `keys`, `values` and `entries` give: an iterator.
+fn walk(interp: &mut Interp, this: Value, part: Part, which: Which) -> Eval<Value> {
     let id = this_collection(interp, &this, Some(|f| !f.is_weak()))?;
+    // A map's methods are for maps, and a set's for sets.
     let is_map = collection(interp, id).flavor.has_values();
-    let length = collection(interp, id).len();
-    interp.step(length as u64)?;
-    let mut shown = Vec::with_capacity(length);
-    let mut from = 0;
-    while let Some((number, key, value)) = collection(interp, id).next_from(from) {
-        from = number + 1;
-        let (key, value) = (key.clone(), value.clone());
-        let value = if is_map { value } else { key.clone() };
-        shown.push(match part {
-            Part::Keys => key,
-            Part::Values => value,
-            Part::Entries => Value::Object(interp.array(vec![Some(key), Some(value)])),
-        });
+    if is_map != matches!(which, Which::Map) {
+        return Err(interp.type_error("this is not the kind of collection the method is for"));
     }
-    let elements = shown.into_iter().map(Some).collect();
-    Ok(Value::Object(interp.array(elements)))
+    Ok(interp.new_walker(Value::Object(id), part, which))
 }
 
 fn getter(interp: &mut Interp, on: ObjectId, name: &'static str, call: NativeFn) {
@@ -466,32 +454,4 @@ fn getter(interp: &mut Interp, on: ObjectId, name: &'static str, call: NativeFn)
         configurable: true,
     };
     interp.define(on, text(name), property);
-}
-
-impl Interp {
-    /// What a `for...of` over a collection gives next, and the number to ask
-    /// for after it. `None` at the end, or for a collection that cannot be
-    /// looped over.
-    pub(crate) fn next_entry(
-        &mut self,
-        id: ObjectId,
-        from: usize,
-    ) -> Option<Option<(usize, Value)>> {
-        let Kind::Collection(held) = &self.object(id).kind else {
-            return None;
-        };
-        if held.flavor.is_weak() {
-            return None;
-        }
-        let Some((number, key, value)) = held.next_from(from) else {
-            return Some(None);
-        };
-        let (key, value) = (key.clone(), value.clone());
-        let item = if held.flavor.has_values() {
-            Value::Object(self.array(vec![Some(key), Some(value)]))
-        } else {
-            key
-        };
-        Some(Some((number + 1, item)))
-    }
 }

@@ -160,6 +160,9 @@ impl Interp {
                 }
                 out.push_str(" }");
             }
+            Kind::Iterator(_) => {
+                let _ = write!(out, "Object [{}] {{}}", self.iterator_tag(id));
+            }
             Kind::Date(time) => out.push_str(&super::date::shown(*time)),
             Kind::Collection(held) => {
                 let (flavor, size) = (held.flavor, held.len());
