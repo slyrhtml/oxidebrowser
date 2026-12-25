@@ -6,7 +6,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use crate::{
     ast::{Function, Name, Text},
-    builtins::PromiseData,
+    builtins::{Collection, PromiseData, Walker},
     eval::Eval,
     realm::Interp,
     regexp::Regex,
@@ -18,6 +18,10 @@ pub(crate) struct ObjectId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ScopeId(pub u32);
 
+/// A symbol, named by its place in the realm's list of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct SymbolId(pub u32);
+
 #[derive(Debug, Clone)]
 pub(crate) enum Value {
     Undefined,
@@ -25,6 +29,7 @@ pub(crate) enum Value {
     Boolean(bool),
     Number(f64),
     String(Text),
+    Symbol(SymbolId),
     Object(ObjectId),
 }
 
@@ -276,6 +281,12 @@ pub(crate) enum Kind {
     Boxed(Value),
     RegExp(Arc<Regex>),
     Promise(Box<PromiseData>),
+    /// A `Map`, `Set`, `WeakMap` or `WeakSet`.
+    Collection(Box<Collection>),
+    /// A `Date`: milliseconds since 1970, or `NaN`.
+    Date(f64),
+    /// An iterator the engine made.
+    Iterator(Box<Walker>),
     /// What `import * as` gives: a module's exports, in the order of their
     /// names.
     Namespace(Vec<(Text, Member)>),

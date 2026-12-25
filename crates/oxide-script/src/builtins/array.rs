@@ -5,10 +5,10 @@
 
 use std::cmp::Ordering;
 
-use super::arg;
+use super::{Which, arg};
 use crate::{
     ast::Text,
-    eval::Eval,
+    eval::{Eval, Part},
     ops::{MAX_LENGTH, strict_equals, truth},
     realm::Interp,
     value::{Kind, Native, NativeFn, ObjectId, Value, text},
@@ -66,16 +66,31 @@ pub(super) fn install(interp: &mut Interp) {
         Ok(Value::Object(interp.array(elements)))
     });
     interp.method(array, "from", 1, from);
+    interp.method(prototype, "keys", 0, |interp, this, _| {
+        walk(interp, this, Part::Keys)
+    });
+    interp.method(prototype, "entries", 0, |interp, this, _| {
+        walk(interp, this, Part::Entries)
+    });
+    interp.iterator_method(prototype, "values", 0, |interp, this, _| {
+        walk(interp, this, Part::Values)
+    });
 
     changing(interp, prototype);
     reading(interp, prototype);
     calling(interp, prototype);
 }
 
+/// `keys`, `values` and `entries`, which go through anything with a length.
+fn walk(interp: &mut Interp, this: Value, part: Part) -> Eval<Value> {
+    let id = interp.to_object(&this)?;
+    Ok(interp.new_walker(Value::Object(id), part, Which::Array))
+}
+
 fn from(interp: &mut Interp, _: Value, arguments: &[Value]) -> Eval<Value> {
     let source = arg(arguments, 0);
     let each = arg(arguments, 1);
-    let mut list = interp.list_from(&source)?;
+    let mut list = interp.iterable_list(&source)?;
     if !matches!(each, Value::Undefined) {
         for (at, value) in list.iter_mut().enumerate() {
             let arguments = [value.clone(), Value::Number(at as f64)];
@@ -87,6 +102,17 @@ fn from(interp: &mut Interp, _: Value, arguments: &[Value]) -> Eval<Value> {
 }
 
 impl Interp {
+    /// What something that can be looped over gives, or if it cannot be, the
+    /// values of what has a `length`.
+    pub(crate) fn iterable_list(&mut self, source: &Value) -> Eval<Vec<Value>> {
+        if self.is_iterable(source)? {
+            let mut list = Vec::new();
+            self.spread_into(source, &mut list)?;
+            return Ok(list);
+        }
+        self.list_from(source)
+    }
+
     /// The values of an array, a string or anything with a `length`.
     pub(crate) fn list_from(&mut self, source: &Value) -> Eval<Vec<Value>> {
         if let Value::String(units) = source {

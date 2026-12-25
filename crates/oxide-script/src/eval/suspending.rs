@@ -555,10 +555,17 @@ async fn repeat(
             let lexical = matches!(declared, Some(DeclKind::Let | DeclKind::Const));
             let each = (*declared, target, &**body);
             if *of {
-                let mut place = 0;
-                while let Some(value) = running.interp.next_of(&object, &mut place)? {
-                    let flow = turn(running, frame, each, value, lexical).await?;
+                let mut it = running.interp.iterate(&object)?;
+                while let Some(value) = running.interp.advance(&mut it)? {
+                    let flow = match turn(running, frame, each, value, lexical).await {
+                        Ok(flow) => flow,
+                        Err(error) => {
+                            running.interp.close_after(&mut it, &error);
+                            return Err(error);
+                        }
+                    };
                     if let Some(flow) = after_body(flow, labels) {
+                        running.interp.close_iteration(&mut it)?;
                         return Ok(flow);
                     }
                 }
@@ -762,7 +769,7 @@ async fn property_key(running: &mut Running, frame: &mut Frame, key: &Key) -> Ev
         Key::Fixed(key) => Ok(key.clone()),
         Key::Computed(expr) => {
             let value = eval(running, frame, expr).await?;
-            running.interp.to_string(&value)
+            running.interp.property_key(&value)
         }
         // Only a class has these, and its keys cannot wait.
         Key::Private(_) => running.interp.eval_property_key(frame, key),

@@ -10,7 +10,7 @@ use std::{
 use crate::{
     SyntaxError,
     ast::{Name, TemplateStrings, Text},
-    builtins::{self, JOB_BYTES, Job, Reaction, State},
+    builtins::{self, JOB_BYTES, Job, Reaction, State, Symbols},
     eval::{Abort, Eval},
     host::{Host, HostValue},
     modules::{Record, Wanted},
@@ -207,6 +207,16 @@ pub(crate) struct Protos {
     pub reference_error: ObjectId,
     pub syntax_error: ObjectId,
     pub promise: ObjectId,
+    pub map: ObjectId,
+    pub set: ObjectId,
+    pub weak_map: ObjectId,
+    pub weak_set: ObjectId,
+    pub date: ObjectId,
+    pub symbol: ObjectId,
+    /// What the iterators the engine makes inherit from, and then for each
+    /// kind of list a parent of its own.
+    pub iterator: ObjectId,
+    pub walkers: [ObjectId; 5],
 }
 
 /// The errors the engine itself throws.
@@ -243,6 +253,8 @@ pub(crate) struct Interp {
     pub random: u64,
     /// The value of the last expression statement run outside functions.
     pub last: Value,
+    /// The symbols there are.
+    pub symbols: Symbols,
     /// Names already turned into property keys.
     keys: HashMap<Name, Text>,
     /// Patterns already compiled, by their text and flags.
@@ -302,6 +314,14 @@ impl Interp {
                 reference_error: none,
                 syntax_error: none,
                 promise: none,
+                map: none,
+                set: none,
+                weak_map: none,
+                weak_set: none,
+                date: none,
+                symbol: none,
+                iterator: none,
+                walkers: [none; 5],
             },
             limits,
             steps_left: limits.steps,
@@ -313,6 +333,7 @@ impl Interp {
             joining: Vec::new(),
             random: 1,
             last: Value::Undefined,
+            symbols: Symbols::default(),
             keys: HashMap::new(),
             regexps: HashMap::new(),
             host: None,
@@ -455,6 +476,7 @@ impl Interp {
                     }
                     State::Fulfilled(value) | State::Rejected(value) => held += string(value),
                 },
+                Kind::Collection(collection) => held += collection.bytes(&mut string),
                 Kind::RegExp(regex) if patterns.insert(Arc::as_ptr(regex)) => {
                     held += regex.bytes();
                 }

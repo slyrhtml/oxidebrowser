@@ -1,7 +1,7 @@
 //! Reading, writing and listing the properties of objects.
 
-use crate::realm::Thrown;
 use crate::value::Member;
+use crate::{builtins::symbol_in, realm::Thrown};
 use crate::{
     eval::{Abort, Eval},
     realm::Interp,
@@ -234,7 +234,7 @@ impl Interp {
                 {
                     return Ok(element.clone());
                 }
-                let key = self.to_string(key)?;
+                let key = self.property_key(key)?;
                 return self.get_from(*id, &key, base);
             }
             Value::String(units) => {
@@ -243,7 +243,7 @@ impl Interp {
                         .get(at)
                         .map_or(Value::Undefined, |&u| Value::String([u].into())));
                 }
-                let key = self.to_string(key)?;
+                let key = self.property_key(key)?;
                 if is(&key, "length") {
                     return Ok(Value::Number(units.len() as f64));
                 }
@@ -256,15 +256,16 @@ impl Interp {
             }
             Value::Number(_) => self.protos.number,
             Value::Boolean(_) => self.protos.boolean,
+            Value::Symbol(_) => self.protos.symbol,
             Value::Undefined | Value::Null => return Err(self.no_property("read", base, key)),
         };
-        let key = self.to_string(key)?;
+        let key = self.property_key(key)?;
         self.get_from(proto, &key, base)
     }
 
     fn no_property(&mut self, doing: &str, base: &Value, key: &Value) -> Abort {
-        let key = match self.to_string(key) {
-            Ok(key) => lossy(&key),
+        let key = match self.property_key(key) {
+            Ok(key) => self.key_text(&key),
             Err(abort) => return abort,
         };
         let base = match base {
@@ -295,7 +296,7 @@ impl Interp {
                         return Ok(());
                     }
                 }
-                let key = self.to_string(key)?;
+                let key = self.property_key(key)?;
                 self.set(*id, key, value, strict)
             }
             Value::Undefined | Value::Null => Err(self.no_property("set", base, key)),
@@ -469,7 +470,7 @@ impl Interp {
             names.extend(members.iter().map(|(name, _)| name.clone()));
         }
         for (key, property) in object.properties.iter() {
-            if enumerable_only && !property.enumerable {
+            if enumerable_only && !property.enumerable || symbol_in(key).is_some() {
                 continue;
             }
             match index_of(key) {
@@ -513,7 +514,9 @@ impl Interp {
             return Ok(());
         }
         let source = self.to_object(from)?;
-        for key in self.own_keys(source, true)? {
+        let mut keys = self.own_keys(source, true)?;
+        keys.extend(self.own_symbols(source, true));
+        for key in keys {
             let value = self.get(source, &key)?;
             self.charge(80);
             self.define(to, key, Property::plain(value));

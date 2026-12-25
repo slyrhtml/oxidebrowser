@@ -1,8 +1,10 @@
 //! Running the syntax tree.
 
+mod iteration;
 mod private;
 mod suspending;
 
+pub(crate) use iteration::{Iteration, Part};
 pub(crate) use suspending::Coroutine;
 
 use std::sync::Arc;
@@ -653,73 +655,23 @@ impl Interp {
         lexical: bool,
         labels: &[Name],
     ) -> Eval<Flow> {
-        let mut at = 0;
+        let mut it = self.iterate(&object)?;
         loop {
-            let Some(value) = self.next_of(&object, &mut at)? else {
+            let Some(value) = self.advance(&mut it)? else {
                 return Ok(Flow::Normal);
             };
-            let flow = self.exec_each(frame, each, value, lexical)?;
+            let flow = match self.exec_each(frame, each, value, lexical) {
+                Ok(flow) => flow,
+                Err(error) => {
+                    self.close_after(&mut it, &error);
+                    return Err(error);
+                }
+            };
             if let Some(flow) = after_body(flow, labels) {
+                self.close_iteration(&mut it)?;
                 return Ok(flow);
             }
         }
-    }
-
-    /// The element of an iterable at `at`, which is moved on; `None` at the
-    /// end. Arrays, strings and `arguments` are the iterables there are.
-    fn next_of(&mut self, value: &Value, at: &mut usize) -> Eval<Option<Value>> {
-        match value {
-            Value::String(units) => {
-                let Some(&first) = units.get(*at) else {
-                    return Ok(None);
-                };
-                let paired = (0xd800..0xdc00).contains(&first)
-                    && units
-                        .get(*at + 1)
-                        .is_some_and(|u| (0xdc00..0xe000).contains(u));
-                let end = *at + if paired { 2 } else { 1 };
-                let piece = Value::String(units[*at..end].into());
-                *at = end;
-                return Ok(Some(piece));
-            }
-            Value::Object(id) => match &self.object(*id).kind {
-                Kind::Array(elements) => {
-                    let Some(element) = elements.get(*at) else {
-                        return Ok(None);
-                    };
-                    let element = element.clone().unwrap_or(Value::Undefined);
-                    *at += 1;
-                    return Ok(Some(element));
-                }
-                Kind::Boxed(Value::String(units)) => {
-                    let string = Value::String(units.clone());
-                    return self.next_of(&string, at);
-                }
-                Kind::Arguments => {
-                    let length = self.length_of(*id)?;
-                    if *at >= length {
-                        return Ok(None);
-                    }
-                    let element = self.get(*id, &text(&at.to_string()))?;
-                    *at += 1;
-                    return Ok(Some(element));
-                }
-                _ => {}
-            },
-            _ => {}
-        }
-        Err(self.type_error("this value cannot be looped over with `of` or spread"))
-    }
-
-    /// Everything an iterable gives.
-    pub(crate) fn spread_into(&mut self, value: &Value, into: &mut Vec<Value>) -> Eval<()> {
-        let mut at = 0;
-        while let Some(element) = self.next_of(value, &mut at)? {
-            self.step(1)?;
-            self.charge(24);
-            into.push(element);
-        }
-        Ok(())
     }
 
     fn exec_try(
@@ -818,28 +770,14 @@ impl Interp {
                 self.write(frame, &reference, value)?;
             }
             Pattern::Array { elements, rest } => {
-                let mut at = 0;
-                // Asked even of an empty pattern, to refuse what is no list.
-                if elements.is_empty() && rest.is_none() {
-                    self.next_of(&value, &mut at)?;
-                }
-                for element in elements {
-                    self.step(1)?;
-                    let next = self.next_of(&value, &mut at)?;
-                    if let Some(element) = element {
-                        let next = next.unwrap_or(Value::Undefined);
-                        self.bind_element(frame, element, next, how)?;
+                // Started even for an empty pattern, to refuse what is no list.
+                let mut it = self.iterate(&value)?;
+                match self.bind_list(frame, (&elements[..], rest.as_deref()), &mut it, how) {
+                    Ok(()) => self.close_iteration(&mut it)?,
+                    Err(error) => {
+                        self.close_after(&mut it, &error);
+                        return Err(error);
                     }
-                }
-                if let Some(rest) = rest {
-                    let mut left = Vec::new();
-                    while let Some(next) = self.next_of(&value, &mut at)? {
-                        self.step(1)?;
-                        self.charge(24);
-                        left.push(Some(next));
-                    }
-                    let left = Value::Object(self.array(left));
-                    self.bind(frame, rest, left, how)?;
                 }
             }
             Pattern::Object { properties, rest } => {
@@ -873,6 +811,35 @@ impl Interp {
                     self.bind(frame, rest, Value::Object(left), how)?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Gives what an iteration goes through to the parts of `[a, , b, ...c]`.
+    fn bind_list(
+        &mut self,
+        frame: &mut Frame,
+        (elements, rest): (&[Option<Element>], Option<&Pattern>),
+        it: &mut Iteration,
+        how: Give,
+    ) -> Eval<()> {
+        for element in elements {
+            self.step(1)?;
+            let next = self.advance(it)?;
+            if let Some(element) = element {
+                let next = next.unwrap_or(Value::Undefined);
+                self.bind_element(frame, element, next, how)?;
+            }
+        }
+        if let Some(rest) = rest {
+            let mut left = Vec::new();
+            while let Some(next) = self.advance(it)? {
+                self.step(1)?;
+                self.charge(24);
+                left.push(Some(next));
+            }
+            let left = Value::Object(self.array(left));
+            self.bind(frame, rest, left, how)?;
         }
         Ok(())
     }
@@ -1313,7 +1280,7 @@ impl Interp {
             }
             Key::Computed(expr) => {
                 let value = self.eval(frame, expr)?;
-                self.to_string(&value)
+                self.property_key(&value)
             }
         }
     }
@@ -1336,7 +1303,7 @@ impl Interp {
             function: function.clone(),
             scope,
             this,
-            name,
+            name: self.function_name(name),
             home: None,
             class: None,
         };
@@ -1585,7 +1552,7 @@ impl Interp {
     fn eval_super_member(&mut self, frame: &mut Frame, key: &MemberKey) -> Eval<(Value, Value)> {
         let this = self.this_of(frame)?;
         let key = self.eval_key(frame, key)?;
-        let key = self.to_string(&key)?;
+        let key = self.property_key(&key)?;
         let above = frame.home.and_then(|home| self.object(home).proto);
         let value = match above {
             Some(above) => self.get_from(above, &key, &this)?,
@@ -1646,7 +1613,7 @@ impl Interp {
                     return Err(Abort::ShortCircuit);
                 }
                 let key = self.eval_key(frame, key)?;
-                let key = self.to_string(&key)?;
+                let key = self.property_key(&key)?;
                 let id = self.to_object(&base)?;
                 let deleted = self.delete(id, &key);
                 if !deleted && frame.strict {

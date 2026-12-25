@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use super::State;
+use super::{State, symbol_in};
 use crate::{
     eval::Eval,
     ops::number_to_string,
@@ -91,6 +91,7 @@ impl Interp {
                 out.push_str("-0");
             }
             Value::Number(value) => out.push_str(&number_to_string(*value)),
+            Value::Symbol(symbol) => out.push_str(&self.symbol_text(*symbol)),
             Value::String(units) => quote(out, units),
             Value::Object(id) if inside.contains(id) => out.push_str("[Circular]"),
             Value::Object(id) => {
@@ -159,10 +160,50 @@ impl Interp {
                 }
                 out.push_str(" }");
             }
+            Kind::Iterator(_) => {
+                let _ = write!(out, "Object [{}] {{}}", self.iterator_tag(id));
+            }
+            Kind::Date(time) => out.push_str(&super::date::shown(*time)),
+            Kind::Collection(held) => {
+                let (flavor, size) = (held.flavor, held.len());
+                if flavor.is_weak() {
+                    let _ = write!(out, "{} {{ <items unknown> }}", flavor.class());
+                    return;
+                }
+                let _ = write!(out, "{}({size})", flavor.class());
+                if deep {
+                    out.push_str(" [...]");
+                    return;
+                }
+                let mut shown = Vec::new();
+                let mut from = 0;
+                while shown.len() <= ITEMS
+                    && let Some((number, key, value)) = held.next_from(from)
+                {
+                    from = number + 1;
+                    shown.push((key.clone(), value.clone()));
+                }
+                out.push(' ');
+                let mut items = List::new(out, "{", "}");
+                for (at, (key, value)) in shown.into_iter().enumerate() {
+                    items.next();
+                    if at == ITEMS {
+                        items.out.push_str("...");
+                        break;
+                    }
+                    self.show(items.out, &key, inside);
+                    if flavor.has_values() {
+                        items.out.push_str(" => ");
+                        self.show(items.out, &value, inside);
+                    }
+                }
+                items.end();
+            }
             Kind::Boxed(value) => {
                 let value = value.clone();
                 let class = match value {
                     Value::String(_) => "String",
+                    Value::Symbol(_) => "Symbol",
                     Value::Number(_) => "Number",
                     _ => "Boolean",
                 };
@@ -260,6 +301,14 @@ impl Interp {
                 break;
             }
             let bare = lossy(&key);
+            if let Some(symbol) = symbol_in(&key) {
+                let _ = write!(items.out, "[{}]: ", self.symbol_text(symbol));
+                match slot {
+                    Slot::Data(value) => self.show(items.out, &value, inside),
+                    Slot::Accessor { .. } => items.out.push_str("[Accessor]"),
+                }
+                continue;
+            }
             let plain = bare.starts_with(|c: char| !c.is_ascii_digit())
                 && bare
                     .chars()

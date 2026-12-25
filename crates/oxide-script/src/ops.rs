@@ -16,7 +16,7 @@ pub(crate) fn truth(value: &Value) -> bool {
         Value::Boolean(value) => *value,
         Value::Number(value) => *value != 0.0 && !value.is_nan(),
         Value::String(value) => !value.is_empty(),
-        Value::Object(_) => true,
+        Value::Symbol(_) | Value::Object(_) => true,
     }
 }
 
@@ -119,6 +119,7 @@ pub(crate) fn strict_equals(left: &Value, right: &Value) -> bool {
         (Value::Boolean(a), Value::Boolean(b)) => a == b,
         (Value::Number(a), Value::Number(b)) => a == b,
         (Value::String(a), Value::String(b)) => a == b,
+        (Value::Symbol(a), Value::Symbol(b)) => a == b,
         (Value::Object(a), Value::Object(b)) => a == b,
         _ => false,
     }
@@ -134,6 +135,7 @@ impl Interp {
             Value::Boolean(_) => "boolean",
             Value::Number(_) => "number",
             Value::String(_) => "string",
+            Value::Symbol(_) => "symbol",
             Value::Object(id) if self.object(*id).is_callable() => "function",
             Value::Object(_) => "object",
         }
@@ -142,11 +144,30 @@ impl Interp {
     /// What an object stands for where a primitive is wanted. `as_string`
     /// tries `toString` before `valueOf`.
     pub fn to_primitive(&mut self, value: &Value, as_string: bool) -> Eval<Value> {
+        self.primitive_with(value, if as_string { "string" } else { "number" })
+    }
+
+    /// As `to_primitive`, for the hint (`string`, `number` or `default`) that
+    /// a `Symbol.toPrimitive` method is told. For `default`, a date is a
+    /// string and the rest are numbers.
+    pub fn primitive_with(&mut self, value: &Value, hint: &str) -> Eval<Value> {
         let Value::Object(id) = value else {
             return Ok(value.clone());
         };
+        let exotic = self.get(*id, &crate::builtins::key_of(crate::builtins::TO_PRIMITIVE))?;
+        if !exotic.is_nullish() {
+            if !self.is_callable(&exotic) {
+                return Err(self.type_error("`Symbol.toPrimitive` is not a function"));
+            }
+            let result = self.call(&exotic, value.clone(), &[Value::str(hint)])?;
+            if matches!(result, Value::Object(_)) {
+                return Err(self.type_error("`Symbol.toPrimitive` must give a primitive value"));
+            }
+            return Ok(result);
+        }
+        let date = matches!(self.object(*id).kind, Kind::Date(_));
         let mut methods = ["valueOf", "toString"];
-        if as_string {
+        if hint == "string" || hint == "default" && date {
             methods.reverse();
         }
         for name in methods {
@@ -172,6 +193,9 @@ impl Interp {
                 self.weigh(value)?;
                 string_to_number(units)
             }
+            Value::Symbol(_) => {
+                return Err(self.type_error("a Symbol cannot be turned into a number"));
+            }
             Value::Object(_) => {
                 let primitive = self.to_primitive(value, false)?;
                 self.to_number(&primitive)?
@@ -186,6 +210,9 @@ impl Interp {
             Value::Boolean(value) => text(if *value { "true" } else { "false" }),
             Value::Number(value) => text(&number_to_string(*value)),
             Value::String(value) => value.clone(),
+            Value::Symbol(_) => {
+                return Err(self.type_error("a Symbol cannot be turned into a string"));
+            }
             Value::Object(_) => {
                 let primitive = self.to_primitive(value, true)?;
                 self.to_string(&primitive)?
@@ -199,6 +226,7 @@ impl Interp {
             Value::String(_) => self.protos.string,
             Value::Number(_) => self.protos.number,
             Value::Boolean(_) => self.protos.boolean,
+            Value::Symbol(symbol) => return Ok(self.box_symbol(*symbol)),
             Value::Undefined | Value::Null => {
                 return Err(self.type_error("undefined and null are not objects"));
             }
@@ -247,11 +275,11 @@ impl Interp {
                 self.loose_equals(left, &right)?
             }
             (Object(_), Number(_) | String(_)) => {
-                let left = self.to_primitive(left, false)?;
+                let left = self.default_primitive(left)?;
                 self.loose_equals(&left, right)?
             }
             (Number(_) | String(_), Object(_)) => {
-                let right = self.to_primitive(right, false)?;
+                let right = self.default_primitive(right)?;
                 self.loose_equals(left, &right)?
             }
             _ => strict_equals(left, right),
@@ -280,8 +308,8 @@ impl Interp {
                 if let (Number(a), Number(b)) = (&left, &right) {
                     return Ok(Number(a + b));
                 }
-                let left = self.to_primitive(&left, false)?;
-                let right = self.to_primitive(&right, false)?;
+                let left = self.default_primitive(&left)?;
+                let right = self.default_primitive(&right)?;
                 if matches!(left, Value::String(_)) || matches!(right, Value::String(_)) {
                     let a = self.to_string(&left)?;
                     let b = self.to_string(&right)?;
@@ -314,7 +342,7 @@ impl Interp {
                 let Value::Object(id) = right else {
                     return Err(self.type_error("`in` needs an object on its right"));
                 };
-                let key = self.to_string(&left)?;
+                let key = self.property_key(&left)?;
                 Boolean(self.has_property(id, &key))
             }
             InstanceOf => Boolean(self.instance_of(&left, &right)?),

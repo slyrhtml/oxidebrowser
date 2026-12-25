@@ -3,10 +3,10 @@
 
 use std::sync::Arc;
 
-use super::arg;
+use super::{Which, arg};
 use crate::{
     ast::Text,
-    eval::{Abort, Eval},
+    eval::{Abort, Eval, Part},
     realm::{Interp, Limit, Thrown},
     regexp::{Regex, Stopped, UNSET},
     value::{Kind, Native, NativeFn, Object, ObjectId, Property, Slot, Value, text},
@@ -312,8 +312,8 @@ pub(super) fn string_match(interp: &mut Interp, input: &Text, pattern: &Value) -
     Ok(Value::Object(interp.array(elements)))
 }
 
-/// `string.matchAll(pattern)`. There are no iterators yet, so the matches come
-/// as an array, which a loop or a spread reads the same way.
+/// `string.matchAll(pattern)`: an iterator over the matches, all of which are
+/// found at once.
 pub(super) fn string_match_all(interp: &mut Interp, input: &Text, pattern: &Value) -> Eval<Value> {
     // A copy, so that the one given stays where it was.
     let (id, regex) = match interp.regex_of(pattern) {
@@ -333,7 +333,8 @@ pub(super) fn string_match_all(interp: &mut Interp, input: &Text, pattern: &Valu
     for captures in &found {
         elements.push(Some(interp.match_array(&regex, input, captures)?));
     }
-    Ok(Value::Object(interp.array(elements)))
+    let matches = Value::Object(interp.array(elements));
+    Ok(interp.new_walker(matches, Part::Values, Which::RegExp))
 }
 
 /// `string.search(pattern)`.

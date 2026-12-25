@@ -1,16 +1,23 @@
 //! The globals every realm starts with.
 
 mod array;
+mod collection;
 mod console;
+mod date;
 mod function;
+mod iterator;
 mod json;
 mod number;
 mod object;
 mod promise;
 mod regexp;
 mod string;
+mod symbol;
 
+pub(crate) use collection::Collection;
+pub(crate) use iterator::{Walker, Which};
 pub(crate) use promise::{JOB_BYTES, Job, PromiseData, Reaction, State};
+pub(crate) use symbol::{ITERATOR, Symbols, TO_PRIMITIVE, TO_STRING_TAG, key_of, symbol_in};
 
 use crate::{
     ast::Text,
@@ -58,6 +65,14 @@ pub(crate) fn install(interp: &mut Interp) {
         reference_error,
         syntax_error,
         promise: object,
+        map: object,
+        set: object,
+        weak_map: object,
+        weak_set: object,
+        date: object,
+        symbol: object,
+        iterator: object,
+        walkers: [object; 5],
     };
     interp.global = interp.plain();
 
@@ -67,6 +82,8 @@ pub(crate) fn install(interp: &mut Interp) {
     interp.constant(global, "Infinity", Value::Number(f64::INFINITY));
     interp.hidden(global, "globalThis", Value::Object(global));
 
+    symbol::install(interp);
+    iterator::install(interp);
     object::install(interp);
     function::install(interp);
     array::install(interp);
@@ -75,6 +92,8 @@ pub(crate) fn install(interp: &mut Interp) {
     console::install(interp);
     json::install(interp);
     promise::install(interp);
+    collection::install(interp);
+    date::install(interp);
     regexp::install(interp);
     errors(interp);
 }

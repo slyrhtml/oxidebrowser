@@ -22,7 +22,7 @@
 //! Not yet read, and reported as such: generators, `for await`, `await`
 //! outside functions, `with`, `BigInt`, `static` blocks and escapes in
 //! identifiers. Regular expressions have no `v` flag or `\p{...}`. There is no
-//! `Date`, `Map`, `Set`, `Symbol` or `eval`. Some errors the standard
+//! `eval`, and local time on a `Date` is UTC. Some errors the standard
 //! requires before a script runs, such as declaring a `let` name twice in a
 //! function, are not reported.
 //!
@@ -31,8 +31,14 @@
 
 mod ast;
 mod builtins;
+#[cfg(test)]
+mod collection_tests;
+#[cfg(test)]
+mod date_tests;
 mod eval;
 mod host;
+#[cfg(test)]
+mod iterator_tests;
 mod lexer;
 #[cfg(test)]
 mod module_tests;
@@ -46,6 +52,8 @@ mod regexp;
 mod regexp_tests;
 #[cfg(test)]
 mod runs;
+#[cfg(test)]
+mod symbol_tests;
 #[cfg(test)]
 mod tests;
 mod value;

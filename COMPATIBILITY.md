@@ -41,15 +41,57 @@ and `search` on strings. Not supported, and thrown as a `SyntaxError`: the `v`
 flag, `\p{...}` and groups that change flags. Ignoring case uses one-to-one case
 mappings, which is close to the standard's folding and not the same. A bad
 pattern is reported when the script reaches it, not before it runs, and
-`matchAll` gives an array, there being no iterators.
+`matchAll` finds every match at once, then gives them out one by one.
 
 **Built in.** `Object`, `Function` (`call`, `apply`, `bind`), `Array`, `String`,
 `Number`, `Boolean`, `Math`, `Error` and its four usual kinds, `parseInt`,
-`parseFloat`, `isNaN`, `isFinite`, `JSON`, `Promise`, `queueMicrotask` and
-`console`. These are not complete.
+`parseFloat`, `isNaN`, `isFinite`, `JSON`, `Promise`, `Map`, `Set`, `WeakMap`, `WeakSet`,
+`Date`, `queueMicrotask` and `console`. These are not complete.
 
-**Missing.** `Date`, `Map`, `Set`, `Symbol`, iterators of
-your own, `eval` and the `Function` constructor.
+**Dates.** `new Date()` from nothing, a number, a date, a string or parts, `Date()`,
+`Date.now`, `Date.parse`, `Date.UTC`, every getter and setter and `toJSON`,
+`toISOString`, `toString` and its kin. There is no time zone data, so
+**local time is UTC**: `getHours` and `getUTCHours` agree and
+`getTimezoneOffset` is 0. Strings are read as ISO 8601 (`2026-12-15`,
+`2026-12-15T12:00:00+05:00`, with `Z` or a zone, `T` or a space), or as
+`toString` and `toUTCString` write them, or as `Dec 15, 2026 3:30 PM`,
+`15 December 2026` or `12/15/2026` (month first) are written; anything else is
+`NaN`. This reading is Oxide's own and is looser in places and stricter in
+others than any browser's, and there is no guarantee that odd strings come out
+as they do there. `toLocaleString` and its two kin write as US English does
+(`12/15/2026, 3:30:00 PM`) and ignore the locale and options they are given.
+`Intl` and `getYear` are missing.
+
+**Maps and sets** keep entries in the order added and treat keys as the standard
+does (`NaN` is one key, `-0` is `0`). They can be looped over with `of`, spread,
+destructured and given to `Array.from`, `Object.fromEntries` and the
+constructors, and a loop sees entries added while it runs. `keys`, `values`
+and `entries` give iterators. The newer set methods (`union` and the like) and `Map.groupBy` are
+missing. Weak collections hold only objects, and as nothing is garbage
+collected, they hold their keys as long as the realm lives. `new Map(entries)`
+puts entries in itself, not through a `set` a subclass has replaced.
+
+**Symbols and iterators.** `Symbol()` with its `description`, `Symbol.for` and
+`keyFor`, symbols as the names of properties (kept out of `Object.keys`,
+`for…in`, `JSON.stringify` and `getOwnPropertyNames`, and found by
+`getOwnPropertySymbols`, spread and `Object.assign`), and the well-known
+`Symbol.iterator`, `asyncIterator`, `toPrimitive` and `toStringTag`; the
+others (`hasInstance`, `species`, `isConcatSpreadable` and so on) are missing,
+and so is `Symbol.prototype[Symbol.toPrimitive]`. A script can write its own
+iterable: `for…of`, spread, array destructuring, `Array.from`,
+`Object.fromEntries`, `Promise.all` and the `Map` and `Set` constructors call
+`[Symbol.iterator]`, then `next`, and `return` when a loop is left early or a
+pattern takes less than there is. Arrays, strings, `arguments`, maps and sets
+and the iterators the engine makes are walked without calling anything, so a
+script that replaces `Array.prototype[Symbol.iterator]` does not change how
+arrays are looped over. Arrays, maps, sets, strings and `matchAll` give
+iterators with `next` and `[Symbol.iterator]`; the helper methods of the newer
+standard (`map`, `filter`, `take` and the like on iterators) are missing. A
+symbol is held under a made-up name of four code units that begins with two
+noncharacters, so a script that writes such a name by hand reaches the symbol's
+properties.
+
+**Missing.** `eval` and the `Function` constructor.
 
 **Not read at all**, and reported as such: generators, `for await`, `await`
 outside an `async` function (in a module too), import attributes, `with`,
